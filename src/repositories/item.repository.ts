@@ -1,37 +1,78 @@
-import type { Prisma } from "@prisma/client";
 import prisma from "../lib/prisma.js";
 
-export const createdBySelect = {
-  createdBy: { select: { id: true, name: true, email: true } },
-} satisfies Prisma.ItemInclude;
+const toApiItem = (item: {
+  id: number;
+  organizationId: number;
+  categoryId: number;
+  unitId: number;
+  createdByUserId: number | null;
+  description: string;
+  baseRate: { toNumber(): number };
+  taxRate: { toNumber(): number };
+  notes: string | null;
+  isActive: boolean;
+  createdAt: Date;
+  updatedAt: Date;
+}) => ({
+  id: item.id,
+  organizationId: item.organizationId,
+  categoryId: item.categoryId,
+  unitId: item.unitId,
+  createdById: item.createdByUserId,
+  description: item.description,
+  baseRate: item.baseRate.toNumber(),
+  taxRate: item.taxRate.toNumber(),
+  notes: item.notes,
+  isActive: item.isActive,
+  createdAt: item.createdAt,
+  updatedAt: item.updatedAt,
+});
 
 export const itemRepository = {
-  create(data: Prisma.ItemCreateInput) {
-    return prisma.item.create({
-      data,
-      include: { ...createdBySelect, category: true, unit: true },
+  async create(input: {
+    organizationId: number;
+    createdByUserId: number;
+    description: string;
+    categoryId: number;
+    unitId: number;
+    baseRate: number;
+    taxRate: number;
+    notes?: string;
+  }) {
+    const item = await prisma.catalogItem.create({
+      data: input,
     });
+    return toApiItem(item);
   },
-  findAll() {
-    return prisma.item.findMany({
-      // include: createdBySelect,
+  async findAll(organizationId: number) {
+    const items = await prisma.catalogItem.findMany({
+      where: { organizationId, isActive: true },
       orderBy: { createdAt: "desc" },
     });
+    return items.map(toApiItem);
   },
-  findById(id: number) {
-    return prisma.item.findUnique({ where: { id } });
+  async findById(id: number, organizationId: number) {
+    const item = await prisma.catalogItem.findFirst({
+      where: { id, organizationId },
+    });
+    return item ? toApiItem(item) : null;
   },
-  findOwned(id: number, createdById: number) {
-    return prisma.item.findUnique({ where: { id, createdById } });
-  },
-  update(id: number, data: Prisma.ItemUncheckedUpdateInput) {
-    return prisma.item.update({
-      where: { id },
-      data,
-      include: createdBySelect,
+  findOwned(id: number, createdByUserId: number, organizationId: number) {
+    return prisma.catalogItem.findFirst({
+      where: { id, createdByUserId, organizationId },
     });
   },
-  delete(id: number) {
-    return prisma.item.delete({ where: { id } });
+  update(id: number, organizationId: number, data: {
+    description?: string;
+    categoryId?: number;
+    unitId?: number;
+    baseRate?: number;
+    taxRate?: number;
+    notes?: string | null;
+  }) {
+    return prisma.catalogItem.updateMany({ where: { id, organizationId }, data });
+  },
+  delete(id: number, organizationId: number) {
+    return prisma.catalogItem.deleteMany({ where: { id, organizationId } });
   },
 };

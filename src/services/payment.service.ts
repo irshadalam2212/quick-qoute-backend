@@ -18,24 +18,24 @@ function translate(error: unknown): never {
 }
 
 export const paymentService = {
-  list(userId: number) { return paymentRepository.list(userId); },
-  async create(userId: number, body: PaymentBody) {
+  list(organizationId: number) { return paymentRepository.list(organizationId); },
+  async create(userId: number, organizationId: number, body: PaymentBody) {
     try {
-      const result = await paymentRepository.create(userId, parse(body));
+      const result = await paymentRepository.create(userId, organizationId, parse(body));
       if (!result) throw new ApiError(404, "Invoice not found.");
       return result;
     } catch (error) { return translate(error); }
   },
-  async update(id: number, userId: number, body: PaymentBody) {
+  async update(id: number, userId: number, organizationId: number, body: PaymentBody) {
     if (!Number.isInteger(id) || id <= 0) throw new ApiError(400, "Invalid payment ID.");
     try {
-      const result = await paymentRepository.update(id, userId, parse(body));
+      const result = await paymentRepository.update(id, userId, organizationId, parse(body));
       if (!result) throw new ApiError(404, "Payment or invoice not found.");
       return result;
     } catch (error) { return translate(error); }
   },
-  async delete(id: number, userId: number) {
+  async delete(id: number, userId: number, organizationId: number) {
     if (!Number.isInteger(id) || id <= 0) throw new ApiError(400, "Invalid payment ID.");
-    if (!(await paymentRepository.delete(id, userId))) throw new ApiError(404, "Payment not found.");
+    if (!(await paymentRepository.delete(id, userId, organizationId))) throw new ApiError(404, "Payment not found.");
   },
 };

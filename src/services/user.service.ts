@@ -6,20 +6,21 @@ import { optionalText } from "../utils/text.js";
 import { userRepository } from "../repositories/user.repository.js";
 
 export const userService = {
-  async getProfile(userId: number) {
-    const user = await userRepository.findProfile(userId);
+  async getProfile(userId: number, organizationId: number) {
+    const user = await userRepository.findProfile(userId, organizationId);
     if (!user) throw new ApiError(404, "User not found.");
     return user;
   },
 
-  async listUsers(role: string) {
+  async listUsers(organizationId: number, role: string) {
     if (role !== "ADMIN")
       throw new ApiError(403, "You are not allowed to view users.");
-    return userRepository.findUsers();
+    return userRepository.findUsers(organizationId);
   },
 
   async updateProfile(
     userId: number,
+    organizationId: number,
     body: UpdateProfileBody,
     files?: UploadedFields,
   ) {
@@ -36,10 +37,12 @@ export const userService = {
           )
         : undefined,
     ]);
-    if (!(await userRepository.findProfile(userId)))
+    if (!(await userRepository.findProfile(userId, organizationId)))
       throw new ApiError(404, "User not found.");
 
-    return userRepository.updateProfile(userId, {
+    await userRepository.updateProfile({
+      userId,
+      organizationId,
       ...(body.name !== undefined && { name: body.name.trim() }),
       ...(body.companyName !== undefined && {
         companyName: optionalText(body.companyName),
@@ -65,8 +68,13 @@ export const userService = {
       ...(body.address !== undefined && {
         address: optionalText(body.address),
       }),
-      ...(logo && { logo: logo.secure_url }),
-      ...(signature && { signature: signature.secure_url }),
     });
+    if (logo || signature) {
+      await userRepository.updateOrganizationImages(organizationId, {
+        ...(logo && { logoUrl: logo.secure_url }),
+        ...(signature && { signatureUrl: signature.secure_url }),
+      });
+    }
+    return userRepository.findProfile(userId, organizationId);
   },
 };

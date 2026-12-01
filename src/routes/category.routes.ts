@@ -6,17 +6,17 @@ import {
   updateCategory,
   deleteCategory,
 } from "../controllers/category.controller.js";
-import { verifyJWT } from "../middleware/auth.middleware.js";
+import { requireAdmin, verifyJWT } from "../middleware/auth.middleware.js";
 
 const router = Router();
 
 router.route("/")
-  .post(verifyJWT, createCategory)
-  .get(getAllCategories);
+  .post(verifyJWT, requireAdmin, createCategory)
+  .get(verifyJWT, getAllCategories);
 
 router.route("/:categoryId")
-  .get(getCategoryById)
-  .put(verifyJWT, updateCategory)
-  .delete(verifyJWT, deleteCategory);
+  .get(verifyJWT, getCategoryById)
+  .put(verifyJWT, requireAdmin, updateCategory)
+  .delete(verifyJWT, requireAdmin, deleteCategory);
 
 export default router;

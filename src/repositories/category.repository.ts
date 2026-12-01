@@ -1,45 +1,38 @@
 import prisma from "../lib/prisma.js";
 
 export const categoryRepository = {
-  findDuplicate(name: string, code: string) {
-    return prisma.category.findFirst({ where: { OR: [{ name }, { code }] } });
+  findDuplicate(organizationId: number, name: string, code: string) {
+    return prisma.category.findFirst({
+      where: { organizationId, OR: [{ name }, { code }] },
+    });
   },
-  create(data: {
+  create(input: {
+    organizationId: number;
+    createdByUserId: number;
     name: string;
     code: string;
     description?: string;
-    createdById: number;
   }) {
-    return prisma.category.create({
-      data: {
-        name: data.name,
-        code: data.code,
-        description: data.description,
-        createdBy: { connect: { id: data.createdById } },
-      },
-    });
+    return prisma.category.create({ data: input });
   },
-  findAll() {
+  findAll(organizationId: number) {
     return prisma.category.findMany({
-      where: { isActive: true },
+      where: { organizationId, isActive: true },
       orderBy: { name: "asc" },
     });
   },
-  findById(id: number) {
-    return prisma.category.findUnique({ where: { id } });
+  findById(id: number, organizationId: number) {
+    return prisma.category.findFirst({ where: { id, organizationId } });
   },
-  update(
-    id: number,
-    data: {
-      name?: string;
-      code?: string;
-      description?: string;
-      isActive?: boolean;
-    },
-  ) {
-    return prisma.category.update({ where: { id }, data });
+  update(id: number, organizationId: number, data: {
+    name?: string;
+    code?: string;
+    description?: string;
+    isActive?: boolean;
+  }) {
+    return prisma.category.updateMany({ where: { id, organizationId }, data });
   },
-  delete(id: number) {
-    return prisma.category.delete({ where: { id } });
+  delete(id: number, organizationId: number) {
+    return prisma.category.deleteMany({ where: { id, organizationId } });
   },
 };

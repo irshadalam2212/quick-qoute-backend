@@ -8,7 +8,7 @@ import { paymentService } from "../services/payment.service.js";
 type PaymentParams = { paymentId: string };
 
 const listPayments = asyncHandler(async (req, res) => {
-  const payments = await paymentService.list(getAuthUser(req).id);
+  const payments = await paymentService.list(getAuthUser(req).organizationId);
   return res
     .status(200)
     .json(new ApiResponse(200, payments, "Payments fetched."));
@@ -16,26 +16,31 @@ const listPayments = asyncHandler(async (req, res) => {
 
 const createPayment = asyncHandler<ParamsDictionary, PaymentBody>(
   async (req, res) => {
-    await paymentService.create(getAuthUser(req).id, req.body);
-    return res.status(201).json(new ApiResponse(201, [], "Payment recorded."));
+    const user = getAuthUser(req);
+    const payment = await paymentService.create(user.id, user.organizationId, req.body);
+    return res.status(201).json(new ApiResponse(201, payment, "Payment recorded."));
   },
 );
 
 const updatePayment = asyncHandler<PaymentParams, PaymentBody>(
   async (req, res) => {
-    await paymentService.update(
+    const user = getAuthUser(req);
+    const payment = await paymentService.update(
       Number(req.params.paymentId),
-      getAuthUser(req).id,
+      user.id,
+      user.organizationId,
       req.body,
     );
-    return res.status(200).json(new ApiResponse(200, [], "Payment updated."));
+    return res.status(200).json(new ApiResponse(200, payment, "Payment updated."));
   },
 );
 
 const deletePayment = asyncHandler<PaymentParams>(async (req, res) => {
+  const user = getAuthUser(req);
   await paymentService.delete(
     Number(req.params.paymentId),
-    getAuthUser(req).id,
+    user.id,
+    user.organizationId,
   );
   return res.status(200).json(new ApiResponse(200, null, "Payment deleted."));
 });

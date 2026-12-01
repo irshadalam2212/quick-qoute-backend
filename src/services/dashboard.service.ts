@@ -41,16 +41,16 @@ export const dashboardService = {
       const stat = monthlyMap.get(monthKey(new Date(invoice.createdAt)));
       if (stat) {
         stat.invoices++;
-        if (invoice.paymentStatus === "PAID")
-          stat.revenue += invoice.grandTotal;
+        const received = invoice.payments.reduce((sum, payment) => sum + Number(payment.amount), 0);
+        stat.revenue += received;
       }
     });
 
     const monthlyData = [...monthlyMap.values()];
     const outstanding = data.outstandingInvoices.reduce(
       (totals, invoice) => {
-        const received = invoice.payments.reduce((sum, payment) => sum + payment.amount, 0);
-        const balance = Math.max(0, invoice.grandTotal - received);
+        const received = invoice.payments.reduce((sum, payment) => sum + Number(payment.amount), 0);
+        const balance = Math.max(0, Number(invoice.total) - received);
         if (balance > 0.005) {
           totals.count += 1;
           totals.amount += balance;

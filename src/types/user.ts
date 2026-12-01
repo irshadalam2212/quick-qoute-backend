@@ -1,4 +1,26 @@
-import type { User } from "@prisma/client";
+import type { MembershipRole, PlatformRole, UserStatus } from "@prisma/client";
 
-/** User record with credentials stripped, as attached to `req.user`. */
-export type SafeUser = Omit<User, "password" | "refreshToken">;
+/** Authenticated account with the selected organization context attached. */
+export interface SafeUser {
+  id: number;
+  name: string;
+  email: string;
+  platformRole: PlatformRole;
+  status: UserStatus;
+  organizationId: number;
+  membershipRole: MembershipRole;
+  /** Compatibility value used by the existing administrator UI. */
+  role: "ADMIN" | "USER" | "GUEST";
+  companyName: string | null;
+  mobileNumber: string | null;
+  alternateMobile: string | null;
+  website: string | null;
+  gstNumber: string | null;
+  panNumber: string | null;
+  services: string | null;
+  address: string | null;
+  logo: string | null;
+  signature: string | null;
+  createdAt: Date;
+  updatedAt: Date;
+}

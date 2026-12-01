@@ -7,19 +7,23 @@ import { getAuthUser } from "../utils/auth.js";
 import { userService } from "../services/user.service.js";
 
 export const getCurrentUser = asyncHandler(async (req, res) => {
-  const user = await userService.getProfile(getAuthUser(req).id);
+  const authUser = getAuthUser(req);
+  const user = await userService.getProfile(authUser.id, authUser.organizationId);
   return res.status(200).json(new ApiResponse(200, user, "Profile fetched."));
 });
 
 export const getUsers = asyncHandler(async (req, res) => {
-  const users = await userService.listUsers(getAuthUser(req).role);
+  const authUser = getAuthUser(req);
+  const users = await userService.listUsers(authUser.organizationId, authUser.role);
   return res.status(200).json(new ApiResponse(200, users, "Users fetched"));
 });
 
 export const updateProfile = asyncHandler<ParamsDictionary, UpdateProfileBody>(
   async (req, res) => {
+    const authUser = getAuthUser(req);
     await userService.updateProfile(
-      getAuthUser(req).id,
+      authUser.id,
+      authUser.organizationId,
       req.body,
       req.files as UploadedFields | undefined,
     );

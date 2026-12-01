@@ -9,26 +9,29 @@ type ItemParams = { itemId: string };
 
 const createItems = asyncHandler<ParamsDictionary, ItemBody>(
   async (req, res) => {
-    await itemService.create(getAuthUser(req).id, req.body);
+    const user = getAuthUser(req);
+    await itemService.create(user.id, user.organizationId, req.body);
     return res.status(201).json(new ApiResponse(201, [], "Item created"));
   },
 );
 
-const getAllItems = asyncHandler(async (_req, res) => {
-  const items = await itemService.list();
+const getAllItems = asyncHandler(async (req, res) => {
+  const items = await itemService.list(getAuthUser(req).organizationId);
   return res.status(200).json(new ApiResponse(200, items, "Items fetched"));
 });
 
 const getItemById = asyncHandler<ItemParams>(async (req, res) => {
-  const item = await itemService.get(Number(req.params.itemId));
+  const item = await itemService.get(Number(req.params.itemId), getAuthUser(req).organizationId);
   return res.status(200).json(new ApiResponse(200, item, "Item fetched"));
 });
 
 const updateItem = asyncHandler<ItemParams, Partial<ItemBody>>(
   async (req, res) => {
+    const user = getAuthUser(req);
     await itemService.update(
       Number(req.params.itemId),
-      getAuthUser(req).id,
+      user.id,
+      user.organizationId,
       req.body,
     );
     return res.status(200).json(new ApiResponse(200, [], "Item updated"));
@@ -36,7 +39,8 @@ const updateItem = asyncHandler<ItemParams, Partial<ItemBody>>(
 );
 
 const deleteItem = asyncHandler<ItemParams>(async (req, res) => {
-  await itemService.delete(Number(req.params.itemId), getAuthUser(req).id);
+  const user = getAuthUser(req);
+  await itemService.delete(Number(req.params.itemId), user.id, user.organizationId);
   return res.status(200).json(new ApiResponse(200, {}, "Item deleted"));
 });
 

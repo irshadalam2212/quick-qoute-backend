@@ -1,59 +1,146 @@
-import type { Prisma } from "@prisma/client";
+import { Prisma } from "@prisma/client";
 import prisma from "../lib/prisma.js";
 
-export const quotationInclude = {
+const quotationInclude = {
   items: {
-    include: { unit: { select: { id: true, name: true, shortName: true } } },
+    orderBy: { sortOrder: "asc" as const },
   },
 } satisfies Prisma.QuotationInclude;
 
+const numberValue = (value: Prisma.Decimal | number | null | undefined) =>
+  value == null ? 0 : Number(value);
+
+const toApiQuotation = (quote: Prisma.QuotationGetPayload<{ include: typeof quotationInclude }>) => ({
+  id: quote.id,
+  organizationId: quote.organizationId,
+  quotationNo: quote.quotationNo,
+  date: quote.issueDate,
+  clientName: quote.customerNameSnapshot,
+  clientEmail: quote.customerEmailSnapshot,
+  clientPhone: quote.customerPhoneSnapshot,
+  projectName: quote.projectNameSnapshot ?? "",
+  address: quote.siteAddressSnapshot ?? quote.billingAddressSnapshot ?? "",
+  instructions: quote.notes ?? "",
+  items: quote.items.map((item) => ({
+    id: item.id,
+    description: item.description,
+    unitId: item.unitId ?? 0,
+    unitName: item.unitNameSnapshot,
+    quantity: numberValue(item.quantity),
+    price: numberValue(item.unitPrice),
+    taxRate: numberValue(item.taxRate),
+    total: numberValue(item.lineTotal),
+    quotationId: item.quotationId,
+  })),
+  subtotal: numberValue(quote.subtotal),
+  taxRate: numberValue(quote.taxRate),
+  taxAmount: numberValue(quote.taxAmount),
+  discount: numberValue(quote.discountAmount),
+  grandTotal: numberValue(quote.total),
+  total: numberValue(quote.total),
+  status: quote.status,
+  createdById: quote.createdByUserId,
+  createdAt: quote.createdAt,
+  updatedAt: quote.updatedAt,
+});
+
 export const quotationRepository = {
-  findUserCompany(userId: number) {
-    return prisma.user.findUnique({
-      where: { id: userId },
-      select: { companyName: true },
+  async getPrefix(organizationId: number, fallbackPrefix: string) {
+    const settings = await prisma.organizationSettings.findUnique({
+      where: { organizationId },
+      select: { quotationPrefix: true },
     });
-  },  
-  findNumbers(prefix: string) {
+    return settings?.quotationPrefix?.trim() || fallbackPrefix;
+  },
+  findNumbers(organizationId: number, prefix: string) {
     return prisma.quotation.findMany({
-      where: { quotationNo: { startsWith: prefix } },
+      where: { organizationId, quotationNo: { startsWith: prefix } },
       select: { quotationNo: true },
     });
   },
-  create(data: Prisma.QuotationCreateInput) {
-    return prisma.quotation.create({ data, include: quotationInclude });
+  async create(data: Prisma.QuotationCreateInput) {
+    return prisma.$transaction(async (tx) => {
+      const row = await tx.quotation.create({ data, include: quotationInclude });
+      const apiRow = toApiQuotation(row);
+      await tx.quotationRevision.create({
+        data: {
+          quotationId: row.id,
+          revisionNumber: 1,
+          createdByUserId: row.createdByUserId,
+          snapshot: JSON.parse(JSON.stringify(apiRow)),
+        },
+      });
+      await tx.quotationEvent.create({
+        data: { quotationId: row.id, eventType: "CREATED" },
+      });
+      return apiRow;
+    });
   },
-  findAll(userId: number) {
-    return prisma.quotation.findMany({
-      where: { createdById: userId },
-      include: { items: true },
+  async findAll(organizationId: number) {
+    const rows = await prisma.quotation.findMany({
+      where: { organizationId },
+      include: quotationInclude,
       orderBy: { createdAt: "desc" },
     });
+    return rows.map(toApiQuotation);
   },
-  findById(id: number, userId: number) {
-    return prisma.quotation.findUnique({
-      where: { id, createdById: userId },
-      // `unitId` is a scalar field on each item; omit the nested `unit` relation.
-      include: { items: true },
-    });
-  },
-  findOwned(id: number, userId: number) {
-    return prisma.quotation.findUnique({ where: { id, createdById: userId } });
-  },
-  update(id: number, data: Prisma.QuotationUpdateInput) {
-    return prisma.quotation.update({
-      where: { id },
-      data,
+  async findById(id: number, organizationId: number) {
+    const row = await prisma.quotation.findFirst({
+      where: { id, organizationId },
       include: quotationInclude,
     });
+    return row ? toApiQuotation(row) : null;
   },
-  findInvoiceForQuotation(id: number, userId: number) {
+  findOwned(id: number, organizationId: number) {
+    return prisma.quotation.findFirst({ where: { id, organizationId } });
+  },
+  async update(
+    id: number,
+    organizationId: number,
+    actorUserId: number,
+    data: Prisma.QuotationUncheckedUpdateManyInput,
+    items: Omit<Prisma.QuotationItemCreateManyInput, "quotationId">[],
+  ) {
+    return prisma.$transaction(async (tx) => {
+      const current = await tx.quotation.findFirst({ where: { id, organizationId } });
+      if (!current) return null;
+      await tx.quotation.updateMany({ where: { id, organizationId }, data });
+      await tx.quotationItem.deleteMany({ where: { quotationId: id } });
+      await tx.quotationItem.createMany({
+        data: items.map((item) => ({ ...item, quotationId: id })),
+      });
+      const row = await tx.quotation.findFirst({
+        where: { id, organizationId },
+        include: quotationInclude,
+      });
+      if (!row) return null;
+      const apiRow = toApiQuotation(row);
+      const revisionCount = await tx.quotationRevision.count({ where: { quotationId: id } });
+      await tx.quotationRevision.create({
+        data: {
+          quotationId: id,
+          revisionNumber: revisionCount + 1,
+          createdByUserId: actorUserId,
+          snapshot: JSON.parse(JSON.stringify(apiRow)),
+        },
+      });
+      await tx.quotationEvent.create({
+        data: {
+          quotationId: id,
+          actorUserId,
+          eventType: "UPDATED",
+        },
+      });
+      return apiRow;
+    });
+  },
+  findInvoiceForQuotation(id: number, organizationId: number) {
     return prisma.invoice.findFirst({
-      where: { quotationId: id, createdById: userId },
+      where: { quotationId: id, organizationId },
       select: { id: true },
     });
   },
-  delete(id: number) {
-    return prisma.quotation.delete({ where: { id } });
+  delete(id: number, organizationId: number) {
+    return prisma.quotation.deleteMany({ where: { id, organizationId } });
   },
 };

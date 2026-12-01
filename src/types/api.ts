@@ -1,10 +1,11 @@
-import type { PaymentStatus, QuotationStatus } from "@prisma/client";
+import type { QuotationStatus } from "@prisma/client";
 
 /** Numeric fields arrive from JSON / form bodies as either numbers or strings. */
 export type Numeric = number | string;
 
 export interface LineItemInput {
   description: string;
+  unitName?: string;
   unitId: Numeric;
   quantity: Numeric;
   price: Numeric;
@@ -90,14 +91,16 @@ export interface QuotationBody {
 export interface InvoiceBody {
   clientName: string;
   address: string;
-  items: LineItemInput[];
+  items?: LineItemInput[];
+  /** Legacy invoice form key accepted for compatibility with existing clients. */
+  invoice?: LineItemInput[];
   subtotal: number;
   taxRate?: number;
   taxAmount?: number;
   discount?: number;
   grandTotal: number;
-  paymentStatus?: PaymentStatus;
-  quotationId: Numeric;
+  paymentStatus?: string;
+  quotationId?: Numeric;
 }
 
 export interface PaymentBody {

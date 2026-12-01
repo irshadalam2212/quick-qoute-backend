@@ -28,7 +28,7 @@ const registerUser = asyncHandler<ParamsDictionary, RegisterUserBody>(
     const message = user.warnings.length
       ? "User registered, but some images could not be saved"
       : "User registered";
-    return res.status(201).json(new ApiResponse(201, user, message));
+    return res.status(201).json(new ApiResponse(201, {}, message));
   },
 );
 
@@ -50,8 +50,11 @@ const guestLogin = asyncHandler(async (_req, res) => {
     .json(new ApiResponse(200, session, "Guest session started"));
 });
 
-const logout = asyncHandler(async (req, res) => {
-  await authService.logout(getAuthUser(req).id);
+const logout = asyncHandler<ParamsDictionary, RefreshTokenBody>(async (req, res) => {
+  await authService.logout(
+    getAuthUser(req).id,
+    req.cookies?.refreshToken || req.body?.refreshToken,
+  );
   return res
     .status(200)
     .clearCookie("accessToken", cookieOptions)

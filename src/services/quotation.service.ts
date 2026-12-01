@@ -1,130 +1,55 @@
 import type { Prisma } from "@prisma/client";
 import type { QuotationBody } from "../types/api.js";
 import { ApiError } from "../utils/apierror.js";
-import { toLineItemCreate } from "../utils/lineitems.js";
+import { toQuotationItemCreate } from "../utils/lineitems.js";
 import { quotationRepository } from "../repositories/quotation.repository.js";
 
-export const quotationService = {
-  async create(userId: number, body: QuotationBody) {
-    const user = await quotationRepository.findUserCompany(userId);
-    if (!user) throw new ApiError(404, "User not found.");
-    const companyInitials = (user.companyName ?? "")
-      .trim()
-      .split(/\s+/)
-      .filter(Boolean)
-      .map((part) => part[0])
-      .join("")
-      .replace(/[^a-z0-9]/gi, "")
-      .toUpperCase();
-    if (!companyInitials)
-      throw new ApiError(400, "Add a company name to your profile first.");
+const initials = (name: string) => name.trim().split(/\s+/).filter(Boolean).map((p) => p[0]).join("").replace(/[^a-z0-9]/gi, "").toUpperCase() || "ORG";
+const amounts = (body: QuotationBody) => ({
+  subtotal: Number(body.subtotal) || 0, taxRate: Number(body.taxRate) || 0,
+  taxAmount: Number(body.taxAmount) || 0, discountAmount: Number(body.discount) || 0,
+  total: Number(body.grandTotal) || 0,
+});
 
-    const {
-      clientName,
-      projectName,
-      address,
-      instructions,
-      quotation,
-      subtotal,
-      taxRate,
-      taxAmount,
-      discount,
-      grandTotal,
-    } = body;
-    if (!address || !Array.isArray(quotation) || quotation.length === 0) {
-      throw new ApiError(400, "Address and quotation items are required.");
-    }
-    const year = new Date().getFullYear();
-    const prefix = `${companyInitials}-${year}-`;
-    for (let attempt = 0; ; attempt += 1) {
-      const existingNumbers = await quotationRepository.findNumbers(prefix);
-      const highestSerial = existingNumbers.reduce((highest, item) => {
-        const serial = Number(item.quotationNo.match(/-(\d+)$/)?.[1] ?? 0);
-        return Math.max(highest, serial);
-      }, 0);
-      const quotationNo = `${prefix}${String(highestSerial + 1).padStart(3, "0")}`;
+export const quotationService = {
+  async create(userId: number, organizationId: number, body: QuotationBody) {
+    if (!body.address || !body.clientName || !Array.isArray(body.quotation) || !body.quotation.length) throw new ApiError(400, "Customer, address and quotation items are required.");
+    const prefix = `${initials(body.clientName)}-${new Date().getFullYear()}-`;
+    for (let attempt = 0; ; attempt++) {
+      const numbers = await quotationRepository.findNumbers(organizationId, prefix);
+      const serial = numbers.reduce((n, q) => Math.max(n, Number(q.quotationNo.match(/-(\d+)$/)?.[1] || 0)), 0) + 1;
+      const quotationNo = body.quotationNo || `${prefix}${String(serial).padStart(3, "0")}`;
       const data: Prisma.QuotationCreateInput = {
-        quotationNo,
-        date: new Date(),
-        clientName,
-        projectName,
-        address,
-        instructions,
-        subtotal,
-        taxRate: taxRate || 0,
-        taxAmount: taxAmount || 0,
-        discount: discount || 0,
-        grandTotal,
-        status: "DRAFT",
-        createdBy: { connect: { id: userId } },
-        items: { create: quotation.map(toLineItemCreate) },
+        organization: { connect: { id: organizationId } }, createdBy: { connect: { id: userId } },
+        quotationNo, customerNameSnapshot: body.clientName, projectNameSnapshot: body.projectName,
+        siteAddressSnapshot: body.address, notes: body.instructions, issueDate: body.date ? new Date(body.date) : new Date(),
+        status: body.status || "DRAFT", ...amounts(body),
+        items: { create: body.quotation.map(toQuotationItemCreate) },
       };
-      try {
-        return await quotationRepository.create(data);
-      } catch (error) {
-        const uniqueConflict =
-          typeof error === "object" &&
-          error !== null &&
-          "code" in error &&
-          error.code === "P2002";
-        if (!uniqueConflict || attempt >= 9) throw error;
-      }
+      try { return await quotationRepository.create(data); }
+      catch (error) { if (!(error && typeof error === "object" && "code" in error && error.code === "P2002") || body.quotationNo || attempt >= 8) throw error; }
     }
   },
-  list(userId: number) {
-    return quotationRepository.findAll(userId);
+  list(organizationId: number) { return quotationRepository.findAll(organizationId); },
+  async get(id: number, organizationId: number) { const row = await quotationRepository.findById(id, organizationId); if (!row) throw new ApiError(404, "Quotation not found"); return row; },
+  async update(id: number, organizationId: number, actorUserId: number, body: QuotationBody) {
+    if (!Array.isArray(body.quotation) || !body.quotation.length) throw new ApiError(400, "At least one quotation item is required.");
+    const row = await quotationRepository.update(id, organizationId, actorUserId, {
+      quotationNo: body.quotationNo, customerNameSnapshot: body.clientName, projectNameSnapshot: body.projectName,
+      siteAddressSnapshot: body.address, notes: body.instructions, issueDate: body.date ? new Date(body.date) : undefined,
+      status: body.status, ...amounts(body),
+    }, body.quotation.map((item, index) => ({
+      description: item.description, unitId: Number(item.unitId), unitNameSnapshot: item.unitName,
+      quantity: Number(item.quantity), unitPrice: Number(item.price), taxRate: Number(item.taxRate) || 0,
+      lineSubtotal: Number(item.quantity) * Number(item.price), taxAmount: Number(item.total) - Number(item.quantity) * Number(item.price),
+      lineTotal: Number(item.total), sortOrder: index,
+    })));
+    if (!row) throw new ApiError(404, "Quotation not found");
+    return row;
   },
-  async get(id: number, userId: number) {
-    const quotation = await quotationRepository.findById(id, userId);
-    if (!quotation) throw new ApiError(404, "Quotation not found");
-    return quotation;
-  },
-  async update(id: number, userId: number, body: QuotationBody) {
-    const {
-      quotationNo,
-      date,
-      clientName,
-      projectName,
-      address,
-      instructions,
-      quotation,
-      subtotal,
-      taxRate,
-      taxAmount,
-      discount,
-      grandTotal,
-      status,
-    } = body;
-    if (!Array.isArray(quotation) || quotation.length === 0) {
-      throw new ApiError(400, "At least one quotation item is required.");
-    }
-    if (!(await quotationRepository.findOwned(id, userId)))
-      throw new ApiError(404, "Quotation not found");
-    return quotationRepository.update(id, {
-      quotationNo,
-      date: date ? new Date(date) : undefined,
-      clientName,
-      projectName,
-      address,
-      instructions,
-      subtotal: Number(subtotal),
-      taxRate: Number(taxRate) || 0,
-      taxAmount: Number(taxAmount) || 0,
-      discount: Number(discount) || 0,
-      grandTotal: Number(grandTotal),
-      status,
-      items: { deleteMany: {}, create: quotation.map(toLineItemCreate) },
-    });
-  },
-  async delete(id: number, userId: number) {
-    if (!(await quotationRepository.findOwned(id, userId)))
-      throw new ApiError(404, "Quotation not found");
-    if (await quotationRepository.findInvoiceForQuotation(id, userId)) {
-      throw new ApiError(
-        409,
-        "This quotation can't be deleted because it has one or more invoices. Delete the invoice(s) first.",
-      );
-    }
-    await quotationRepository.delete(id);
+  async delete(id: number, organizationId: number) {
+    if (!(await quotationRepository.findOwned(id, organizationId))) throw new ApiError(404, "Quotation not found");
+    if (await quotationRepository.findInvoiceForQuotation(id, organizationId)) throw new ApiError(409, "Quotation has invoices and cannot be deleted.");
+    await quotationRepository.delete(id, organizationId);
   },
 };

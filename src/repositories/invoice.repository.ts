@@ -1,82 +1,115 @@
-import type { Prisma } from "@prisma/client";
+import { Prisma } from "@prisma/client";
 import prisma from "../lib/prisma.js";
 
 export const invoiceInclude = {
-  // createdBy: {
-  //   select: {
-  //     id: true,
-  //     name: true,
-  //     email: true,
-  //     companyName: true,
-  //     mobileNumber: true,
-  //     alternateMobile: true,
-  //     website: true,
-  //     gstNumber: true,
-  //     panNumber: true,
-  //     services: true,
-  //     address: true,
-  //     logo: true,
-  //     signature: true,
-  //   },
-  // },
-  quotation: { select: { id: true, quotationNo: true } },
-  items: {
-    include: { unit: { select: { id: true, name: true, shortName: true } } },
-  },
-  payments: { orderBy: { date: "desc" as const } },
+  items: { orderBy: { sortOrder: "asc" as const } },
+  payments: { select: { amount: true } },
 } satisfies Prisma.InvoiceInclude;
 
+type InvoiceWithDetails = Prisma.InvoiceGetPayload<{ include: typeof invoiceInclude }>;
+const amount = (value: Prisma.Decimal | number | null | undefined) => value == null ? 0 : Number(value);
+
+const toApiInvoice = (invoice: InvoiceWithDetails) => {
+  const receivedAmount = invoice.payments.reduce((sum, payment) => sum + amount(payment.amount), 0);
+  const grandTotal = amount(invoice.total);
+  return {
+    id: invoice.id,
+    organizationId: invoice.organizationId,
+    invoiceNo: invoice.invoiceNo,
+    quotationId: invoice.quotationId,
+    customerId: invoice.customerId,
+    projectId: invoice.projectId,
+    createdById: invoice.createdByUserId,
+    status: invoice.status,
+    currencyCode: invoice.currencyCode,
+    clientName: invoice.customerNameSnapshot,
+    clientEmail: invoice.customerEmailSnapshot,
+    clientPhone: invoice.customerPhoneSnapshot,
+    address: invoice.siteAddressSnapshot ?? invoice.billingAddressSnapshot ?? "",
+    projectName: invoice.projectNameSnapshot ?? "",
+    notes: invoice.notes ?? "",
+    items: (invoice.items ?? []).map((item) => ({
+      id: item.id,
+      invoiceId: item.invoiceId,
+      catalogItemId: item.catalogItemId,
+      unitId: item.unitId,
+      unitName: item.unitNameSnapshot,
+      description: item.description,
+      quantity: amount(item.quantity),
+      price: amount(item.unitPrice),
+      taxRate: amount(item.taxRate),
+      subtotal: amount(item.lineSubtotal),
+      taxAmount: amount(item.taxAmount),
+      discount: amount(item.discountAmount),
+      total: amount(item.lineTotal),
+      sortOrder: item.sortOrder,
+    })),
+    subtotal: amount(invoice.subtotal),
+    taxRate: amount(invoice.taxRate),
+    taxAmount: amount(invoice.taxAmount),
+    discount: amount(invoice.discountAmount),
+    grandTotal,
+    receivedAmount,
+    paymentStatus: receivedAmount >= grandTotal - 0.005 ? "PAID" : receivedAmount > 0 ? "PARTIAL" : "UNPAID",
+    issueDate: invoice.issueDate,
+    dueDate: invoice.dueDate,
+    createdAt: invoice.createdAt,
+    updatedAt: invoice.updatedAt,
+  };
+};
+
 export const invoiceRepository = {
-  findQuotation(id: number, userId: number) {
-    return prisma.quotation.findUnique({
-      where: { id, createdById: userId },
-      select: { id: true },
+  findQuotation(id: number, organizationId: number) {
+    return prisma.quotation.findFirst({
+      where: { id, organizationId },
+      select: {
+        id: true,
+        customerNameSnapshot: true,
+        customerEmailSnapshot: true,
+        customerPhoneSnapshot: true,
+        billingAddressSnapshot: true,
+        projectNameSnapshot: true,
+        siteAddressSnapshot: true,
+        notes: true,
+        termsSnapshot: true,
+      },
     });
   },
-  create(data: Prisma.InvoiceCreateInput) {
-    return prisma.invoice.create({ data, include: invoiceInclude });
+  async create(data: Prisma.InvoiceCreateInput) {
+    return toApiInvoice(await prisma.invoice.create({ data, include: invoiceInclude }));
   },
-
-  async findAll(userId: number) {
-    const [invoices, paymentTotals] = await Promise.all([
-      prisma.invoice.findMany({
-        where: { createdById: userId },
-        orderBy: { createdAt: "desc" },
-      }),
-      prisma.payment.groupBy({
-        by: ["invoiceId"],
-        where: { createdById: userId },
-        _sum: { amount: true },
-      }),
-    ]);
-
-    const receivedByInvoice = new Map(
-      paymentTotals.map(({ invoiceId, _sum }) => [invoiceId, _sum.amount ?? 0]),
-    );
-
-    return invoices.map((invoice) => ({
-      ...invoice,
-      receivedAmount: receivedByInvoice.get(invoice.id) ?? 0,
-    }));
-  },
-
-  findById(id: number, userId: number) {
-    return prisma.invoice.findUnique({
-      where: { id, createdById: userId },
+  async findAll(organizationId: number) {
+    const invoices = await prisma.invoice.findMany({
+      where: { organizationId },
       include: invoiceInclude,
+      orderBy: { createdAt: "desc" },
+    });
+    return invoices.map(toApiInvoice);
+  },
+  async findById(id: number, organizationId: number) {
+    const invoice = await prisma.invoice.findFirst({ where: { id, organizationId }, include: invoiceInclude });
+    return invoice ? toApiInvoice(invoice) : null;
+  },
+  findOwned(id: number, organizationId: number) {
+    return prisma.invoice.findFirst({ where: { id, organizationId } });
+  },
+  async update(
+    id: number,
+    organizationId: number,
+    data: Prisma.InvoiceUncheckedUpdateInput,
+    items: Omit<Prisma.InvoiceItemCreateManyInput, "invoiceId">[],
+  ) {
+    return prisma.$transaction(async (tx) => {
+      const found = await tx.invoice.findFirst({ where: { id, organizationId } });
+      if (!found) return null;
+      await tx.invoice.update({ where: { id }, data });
+      await tx.invoiceItem.deleteMany({ where: { invoiceId: id } });
+      await tx.invoiceItem.createMany({ data: items.map((item) => ({ ...item, invoiceId: id })) });
+      const updated = await tx.invoice.findFirst({ where: { id, organizationId }, include: invoiceInclude });
+      return updated ? toApiInvoice(updated) : null;
     });
   },
-  findOwned(id: number, userId: number) {
-    return prisma.invoice.findUnique({ where: { id, createdById: userId } });
-  },
-  update(id: number, data: Prisma.InvoiceUpdateInput) {
-    return prisma.invoice.update({
-      where: { id },
-      data,
-      include: invoiceInclude,
-    });
-  },
-  delete(id: number) {
-    return prisma.invoice.delete({ where: { id } });
+  delete(id: number, organizationId: number) {
+    return prisma.invoice.deleteMany({ where: { id, organizationId } });
   },
 };

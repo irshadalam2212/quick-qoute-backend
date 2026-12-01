@@ -1,50 +1,36 @@
-import type { Prisma } from "@prisma/client";
+import { authRepository } from "./auth.repository.js";
 import prisma from "../lib/prisma.js";
 
-const userProfileSelect = {
-  id: true,
-  name: true,
-  email: true,
-  companyName: true,
-  mobileNumber: true,
-  alternateMobile: true,
-  website: true,
-  gstNumber: true,
-  panNumber: true,
-  services: true,
-  address: true,
-  logo: true,
-  signature: true,
-  role: true,
-  createdAt: true,
-  updatedAt: true,
-} satisfies Prisma.UserSelect;
-
 export const userRepository = {
-  findProfile(id: number) {
-    return prisma.user.findUnique({ where: { id }, select: userProfileSelect });
+  findProfile(userId: number, organizationId: number) {
+    return authRepository.findProfile(userId, organizationId);
   },
-  findUsers() {
-    return prisma.user.findMany({
-      select: {
-        id: true,
-        name: true,
-        email: true,
-        companyName: true,
-        mobileNumber: true,
-        alternateMobile: true,
-        logo: true,
-        role: true,
-        createdAt: true,
-      },
-      orderBy: { createdAt: "desc" },
-    });
+  findUsers(organizationId: number) {
+    return authRepository.listOrganizationUsers(organizationId);
   },
-  updateProfile(id: number, data: Prisma.UserUpdateInput) {
-    return prisma.user.update({
-      where: { id },
-      data,
-      select: userProfileSelect,
+  updateProfile(input: {
+    userId: number;
+    organizationId: number;
+    name?: string;
+    companyName?: string | null;
+    mobileNumber?: string | null;
+    alternateMobile?: string | null;
+    website?: string | null;
+    gstNumber?: string | null;
+    panNumber?: string | null;
+    services?: string | null;
+    address?: string | null;
+  }) {
+    return authRepository.updateProfile(input);
+  },
+  updateOrganizationImages(
+    organizationId: number,
+    data: { logoUrl?: string; signatureUrl?: string },
+  ) {
+    return prisma.organizationSettings.upsert({
+      where: { organizationId },
+      create: { organizationId, ...data },
+      update: data,
     });
   },
 };

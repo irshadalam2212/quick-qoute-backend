@@ -3,11 +3,55 @@ import { createClient } from "redis";
 import { env } from "../config/env.js";
 import { ApiError } from "../utils/apierror.js";
 
-const redis = env.REDIS_URL ? createClient({ url: env.REDIS_URL }) : null;
+const redis = env.REDIS_URL
+  ? createClient({
+      url: env.REDIS_URL,
+      socket: { connectTimeout: 1000, reconnectStrategy: false },
+    })
+  : null;
 let connectPromise: Promise<void> | undefined;
+let redisWarningLogged = false;
+const localWindows = new Map<string, { count: number; expiresAt: number }>();
+
+const incrementLocalWindow = (key: string, windowMs: number): number => {
+  const now = Date.now();
+  const current = localWindows.get(key);
+
+  if (!current || current.expiresAt <= now) {
+    localWindows.set(key, { count: 1, expiresAt: now + windowMs });
+
+    // Bound memory use if a development server receives many distinct IPs.
+    if (localWindows.size > 10_000) {
+      for (const [entryKey, entry] of localWindows) {
+        if (entry.expiresAt <= now) localWindows.delete(entryKey);
+      }
+      while (localWindows.size > 10_000) {
+        const oldestKey = localWindows.keys().next().value;
+        if (oldestKey === undefined) break;
+        localWindows.delete(oldestKey);
+      }
+    }
+
+    return 1;
+  }
+
+  current.count += 1;
+  return current.count;
+};
+
+const warnRedisFallback = (error: unknown): void => {
+  if (redisWarningLogged) return;
+  redisWarningLogged = true;
+  const message = error instanceof Error ? error.message : String(error);
+  console.warn(`Rate-limit Redis unavailable; using local development limits: ${message}`);
+};
 
 redis?.on("error", (error: Error) => {
-  console.error("Rate-limit Redis error:", error.message);
+  if (env.NODE_ENV === "development") {
+    warnRedisFallback(error);
+  } else {
+    console.error("Rate-limit Redis error:", error.message);
+  }
 });
 
 const ensureRedisConnected = async () => {
@@ -45,12 +89,12 @@ const createRateLimit = ({
   unavailableMessage,
 }: RateLimitOptions): RequestHandler => {
   return async (req, _res, next) => {
+    const clientKey = req.ip || req.socket.remoteAddress || "unknown";
     try {
-      await ensureRedisConnected();
       if (!redis) throw new Error("Rate-limit Redis is not configured");
-      const key = req.ip || req.socket.remoteAddress || "unknown";
+      await ensureRedisConnected();
       const count = await redis.eval(INCREMENT_WITH_EXPIRY, {
-        keys: [`rate-limit:${name}:${key}`],
+        keys: [`rate-limit:${name}:${clientKey}`],
         arguments: [String(windowMs)],
       });
       if (Number(count) > maxAttempts) {
@@ -59,9 +103,16 @@ const createRateLimit = ({
       next();
     } catch (error) {
       if (error instanceof ApiError) return next(error);
-      // Fail closed: don't let requests through unthrottled when the shared
-      // store is unavailable.
-      next(new ApiError(503, unavailableMessage));
+      if (env.NODE_ENV !== "development") {
+        return next(new ApiError(503, unavailableMessage));
+      }
+
+      warnRedisFallback(error);
+      const count = incrementLocalWindow(`${name}:${clientKey}`, windowMs);
+      if (count > maxAttempts) {
+        return next(new ApiError(429, limitMessage));
+      }
+      next();
     }
   };
 };

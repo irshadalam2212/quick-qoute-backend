@@ -7,188 +7,642 @@ datasource db {
   url      = env("DATABASE_URL")
 }
 
-model User {
-  id              Int         @id @default(autoincrement())
-  name            String
-  email           String      @unique
-  password        String
-  role            String      @default("USER")
-  refreshToken    String?
-  createdAt       DateTime    @default(now())
-  updatedAt       DateTime    @updatedAt
-  address         String?     @db.Text
-  alternateMobile String?
-  companyName     String?
-  gstNumber       String?
-  logo            String?
-  mobileNumber    String?
-  panNumber       String?
-  services        String?     @db.Text
-  signature       String?
-  website         String?
-  categories      Category[]  @relation("UserCategories")
-  invoices        Invoice[]
-  payments        Payment[]
-  items           Item[]      @relation("UserItems")
-  quotations      Quotation[]
+enum PlatformRole {
+  NONE
+  SUPPORT_ADMIN
 }
 
-model Quotation {
-  id           Int             @id @default(autoincrement())
-  quotationNo  String          @unique
-  date         DateTime        @default(now())
-  clientName   String?
-  projectName  String?
-  address      String
-  instructions String?
-  subtotal     Float
-  taxRate      Float           @default(0)
-  taxAmount    Float           @default(0)
-  discount     Float           @default(0)
-  grandTotal   Float
-  status       QuotationStatus @default(DRAFT)
-  createdById  Int
-  createdAt    DateTime        @default(now())
-  updatedAt    DateTime        @updatedAt
-  invoices     Invoice[]
-  createdBy    User            @relation(fields: [createdById], references: [id])
-  items        QuotationItem[]
-
-  @@index([createdById], map: "Quotation_createdById_fkey")
+enum UserStatus {
+  ACTIVE
+  DISABLED
 }
 
-model QuotationItem {
-  id          Int       @id @default(autoincrement())
-  description String    @db.Text
-  quantity    Int
-  price       Float
-  taxRate     Float     @default(0)
-  total       Float
-  quotationId Int
-  unitId      Int
-  quotation   Quotation @relation(fields: [quotationId], references: [id], onDelete: Cascade)
-  unit        Unit      @relation(fields: [unitId], references: [id])
-
-  @@index([quotationId], map: "QuotationItem_quotationId_fkey")
-  @@index([unitId], map: "QuotationItem_unitId_fkey")
+enum OrganizationStatus {
+  ACTIVE
+  SUSPENDED
+  CLOSED
 }
 
-model Item {
-  id          Int      @id @default(autoincrement())
-  description String   @db.Text
-  baseRate    Float
-  taxRate     Float?   @default(0)
-  notes       String?  @db.Text
-  isActive    Boolean  @default(true)
-  createdById Int?
-  createdAt   DateTime @default(now())
-  updatedAt   DateTime @updatedAt
-  categoryId  Int
-  unitId      Int
-  category    Category @relation(fields: [categoryId], references: [id])
-  createdBy   User?    @relation("UserItems", fields: [createdById], references: [id])
-  unit        Unit     @relation(fields: [unitId], references: [id])
-
-  @@index([categoryId], map: "Item_categoryId_fkey")
-  @@index([createdById], map: "Item_createdById_fkey")
-  @@index([unitId], map: "Item_unitId_fkey")
+enum MembershipRole {
+  OWNER
+  ADMIN
+  ESTIMATOR
+  ACCOUNTANT
+  VIEWER
 }
 
-model Invoice {
-  id            Int           @id @default(autoincrement())
-  clientName    String
-  address       String
-  subtotal      Float
-  taxRate       Float         @default(0)
-  taxAmount     Float         @default(0)
-  discount      Float         @default(0)
-  grandTotal    Float
-  paymentStatus PaymentStatus @default(UNPAID)
-  quotationId   Int
-  createdById   Int
-  createdAt     DateTime      @default(now())
-  updatedAt     DateTime      @updatedAt
-  createdBy     User          @relation(fields: [createdById], references: [id])
-  quotation     Quotation     @relation(fields: [quotationId], references: [id])
-  items         InvoiceItem[]
-  payments      Payment[]
-
-  @@index([createdById], map: "Invoice_createdById_fkey")
-  @@index([quotationId], map: "Invoice_quotationId_fkey")
+enum MembershipStatus {
+  ACTIVE
+  SUSPENDED
 }
 
-model Payment {
-  id          Int      @id @default(autoincrement())
-  amount      Float
-  date        DateTime @default(now())
-  method      String
-  reference   String?
-  notes       String?  @db.Text
-  invoiceId   Int
-  createdById Int
-  createdAt   DateTime @default(now())
-  updatedAt   DateTime @updatedAt
-  invoice     Invoice  @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
-  createdBy   User     @relation(fields: [createdById], references: [id], onDelete: Cascade)
-
-  @@index([invoiceId])
-  @@index([createdById])
-  @@index([date])
+enum CustomerType {
+  INDIVIDUAL
+  BUSINESS
+  SOCIETY
+  OTHER
 }
 
-model InvoiceItem {
-  id          Int     @id @default(autoincrement())
-  description String  @db.Text
-  quantity    Int
-  price       Float
-  taxRate     Float   @default(0)
-  total       Float
-  invoiceId   Int
-  unitId      Int
-  invoice     Invoice @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
-  unit        Unit    @relation(fields: [unitId], references: [id])
-
-  @@index([invoiceId], map: "InvoiceItem_invoiceId_fkey")
-  @@index([unitId], map: "InvoiceItem_unitId_fkey")
+enum UnitDimension {
+  COUNT
+  AREA
+  LENGTH
+  VOLUME
+  WEIGHT
+  TIME
+  OTHER
 }
 
-model Unit {
-  id             Int             @id @default(autoincrement())
-  name           String
-  shortName      String          @unique
-  category       String
-  isActive       Boolean         @default(true)
-  createdAt      DateTime        @default(now())
-  updatedAt      DateTime        @updatedAt
-  invoiceItems   InvoiceItem[]
-  items          Item[]
-  quotationItems QuotationItem[]
+enum PricingMode {
+  LUMP_SUM
+  QUANTITY_RATE
 }
 
-model Category {
-  id          Int      @id @default(autoincrement())
-  name        String   @unique
-  code        String   @unique
-  description String?  @db.Text
-  isActive    Boolean  @default(true)
-  createdById Int?
-  createdAt   DateTime @default(now())
-  updatedAt   DateTime @updatedAt
-  createdBy   User?    @relation("UserCategories", fields: [createdById], references: [id])
-  items       Item[]
-
-  @@index([createdById], map: "Category_createdById_fkey")
+enum DiscountType {
+  AMOUNT
+  PERCENT
 }
 
 enum QuotationStatus {
   DRAFT
-  SUBMITTED
-  APPROVED
+  SENT
+  VIEWED
+  ACCEPTED
+  REJECTED
+  EXPIRED
+  CONVERTED
+  CANCELLED
+}
+
+enum QuotationEventType {
+  CREATED
+  UPDATED
+  SENT
+  VIEWED
+  ACCEPTED
+  REJECTED
+  EXPIRED
+  CONVERTED_TO_INVOICE
+  CANCELLED
+}
+
+enum ShareResponse {
+  PENDING
+  ACCEPTED
   REJECTED
 }
 
-enum PaymentStatus {
-  UNPAID
-  PARTIAL
-  PAID
+enum InvoiceStatus {
+  DRAFT
+  ISSUED
+  VOID
+}
+
+enum PaymentMethod {
+  CASH
+  BANK_TRANSFER
+  UPI
+  CARD
+  CHEQUE
+  OTHER
+}
+
+enum SubscriptionStatus {
+  TRIALING
+  ACTIVE
+  PAST_DUE
+  CANCELLED
+  EXPIRED
+}
+
+enum BillingProvider {
+  STRIPE
+  RAZORPAY
+  MANUAL
+}
+
+model User {
+  id           Int          @id @default(autoincrement())
+  name         String       @db.VarChar(120)
+  email        String       @unique @db.VarChar(191)
+  passwordHash String       @db.VarChar(255)
+  platformRole PlatformRole @default(NONE)
+  status       UserStatus   @default(ACTIVE)
+  createdAt    DateTime     @default(now())
+  updatedAt    DateTime     @updatedAt
+
+  memberships         OrganizationMember[]
+  sessions            AuthSession[]
+  sentInvitations     OrganizationInvitation[] @relation("InvitationSender")
+  createdCategories   Category[]               @relation("CategoryCreator")
+  createdCatalogItems CatalogItem[]            @relation("CatalogItemCreator")
+  createdQuotations   Quotation[]              @relation("QuotationCreator")
+  createdRevisions    QuotationRevision[]      @relation("RevisionCreator")
+  createdInvoices     Invoice[]                @relation("InvoiceCreator")
+  recordedPayments    PaymentRecord[]          @relation("PaymentRecorder")
+  quotationEvents     QuotationEvent[]         @relation("QuotationEventActor")
+  auditLogs           AuditLog[]               @relation("AuditActor")
+}
+
+model AuthSession {
+  id               Int       @id @default(autoincrement())
+  userId           Int
+  organizationId   Int
+  refreshTokenHash String    @unique @db.VarChar(255)
+  expiresAt        DateTime
+  revokedAt        DateTime?
+  ipAddress        String?   @db.VarChar(45)
+  userAgent        String?   @db.VarChar(512)
+  createdAt        DateTime  @default(now())
+  lastUsedAt       DateTime?
+
+  user         User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@index([userId, expiresAt])
+  @@index([organizationId, revokedAt])
+}
+
+model Organization {
+  id        Int                @id @default(autoincrement())
+  name      String             @db.VarChar(191)
+  slug      String             @unique @db.VarChar(100)
+  status    OrganizationStatus @default(ACTIVE)
+  createdAt DateTime           @default(now())
+  updatedAt DateTime           @updatedAt
+
+  settings      OrganizationSettings?
+  memberships   OrganizationMember[]
+  sessions      AuthSession[]
+  invitations   OrganizationInvitation[]
+  customers     Customer[]
+  projects      Project[]
+  categories    Category[]
+  catalogItems  CatalogItem[]
+  quotations    Quotation[]
+  invoices      Invoice[]
+  payments      PaymentRecord[]
+  subscriptions OrganizationSubscription[]
+  usageCounters UsageCounter[]
+  auditLogs     AuditLog[]
+}
+
+model OrganizationSettings {
+  id                    Int      @id @default(autoincrement())
+  organizationId        Int      @unique
+  legalName             String?  @db.VarChar(191)
+  companyName           String?  @db.VarChar(191)
+  email                 String?  @db.VarChar(191)
+  phone                 String?  @db.VarChar(40)
+  alternatePhone        String?  @db.VarChar(40)
+  website               String?  @db.VarChar(255)
+  gstNumber             String?  @db.VarChar(40)
+  panNumber             String?  @db.VarChar(20)
+  services              String?  @db.Text
+  address               String?  @db.Text
+  logoUrl               String?  @db.VarChar(1024)
+  signatureUrl          String?  @db.VarChar(1024)
+  defaultCurrency       String   @default("INR") @db.Char(3)
+  locale                String   @default("en-IN") @db.VarChar(20)
+  timeZone              String   @default("Asia/Kolkata") @db.VarChar(64)
+  quotationPrefix       String?  @db.VarChar(20)
+  invoicePrefix         String?  @db.VarChar(20)
+  quotationValidityDays Int      @default(15)
+  defaultTerms          String?  @db.Text
+  bankAccountName       String?  @db.VarChar(191)
+  bankName              String?  @db.VarChar(191)
+  bankAccountNumber     String?  @db.VarChar(64)
+  bankIfsc              String?  @db.VarChar(20)
+  createdAt             DateTime @default(now())
+  updatedAt             DateTime @updatedAt
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+}
+
+model OrganizationMember {
+  id             Int              @id @default(autoincrement())
+  organizationId Int
+  userId         Int
+  role           MembershipRole   @default(ESTIMATOR)
+  status         MembershipStatus @default(ACTIVE)
+  joinedAt       DateTime         @default(now())
+  createdAt      DateTime         @default(now())
+  updatedAt      DateTime         @updatedAt
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  user         User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([organizationId, userId])
+  @@index([userId, status])
+}
+
+model OrganizationInvitation {
+  id              Int            @id @default(autoincrement())
+  organizationId  Int
+  email           String         @db.VarChar(191)
+  role            MembershipRole
+  tokenHash       String         @unique @db.VarChar(255)
+  invitedByUserId Int
+  expiresAt       DateTime
+  acceptedAt      DateTime?
+  revokedAt       DateTime?
+  createdAt       DateTime       @default(now())
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  invitedBy    User         @relation("InvitationSender", fields: [invitedByUserId], references: [id])
+
+  @@index([organizationId, email])
+  @@index([expiresAt])
+}
+
+model Customer {
+  id             Int          @id @default(autoincrement())
+  organizationId Int
+  type           CustomerType @default(INDIVIDUAL)
+  name           String       @db.VarChar(191)
+  contactName    String?      @db.VarChar(191)
+  email          String?      @db.VarChar(191)
+  phone          String?      @db.VarChar(40)
+  alternatePhone String?      @db.VarChar(40)
+  gstNumber      String?      @db.VarChar(40)
+  panNumber      String?      @db.VarChar(20)
+  billingAddress String?      @db.Text
+  notes          String?      @db.Text
+  isActive       Boolean      @default(true)
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  projects     Project[]
+  quotations   Quotation[]
+  invoices     Invoice[]
+
+  @@index([organizationId, name])
+  @@index([organizationId, email])
+}
+
+model Project {
+  id             Int      @id @default(autoincrement())
+  organizationId Int
+  customerId     Int?
+  name           String   @db.VarChar(191)
+  reference      String?  @db.VarChar(100)
+  siteAddress    String?  @db.Text
+  notes          String?  @db.Text
+  isActive       Boolean  @default(true)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  customer     Customer?    @relation(fields: [customerId], references: [id], onDelete: SetNull)
+  quotations   Quotation[]
+  invoices     Invoice[]
+
+  @@unique([organizationId, reference])
+  @@index([organizationId, name])
+  @@index([customerId])
+}
+
+model Unit {
+  id        Int           @id @default(autoincrement())
+  name      String        @db.VarChar(80)
+  shortName String        @unique @db.VarChar(20)
+  dimension UnitDimension @default(OTHER)
+  isActive  Boolean       @default(true)
+  createdAt DateTime      @default(now())
+
+  catalogItems   CatalogItem[]
+  quotationItems QuotationItem[]
+  invoiceItems   InvoiceItem[]
+}
+
+model Category {
+  id              Int      @id @default(autoincrement())
+  organizationId  Int
+  name            String   @db.VarChar(120)
+  code            String   @db.VarChar(40)
+  description     String?  @db.Text
+  isActive        Boolean  @default(true)
+  createdByUserId Int?
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  organization Organization  @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  createdBy    User?         @relation("CategoryCreator", fields: [createdByUserId], references: [id], onDelete: SetNull)
+  items        CatalogItem[]
+
+  @@unique([organizationId, name])
+  @@unique([organizationId, code])
+  @@index([organizationId, isActive])
+}
+
+model CatalogItem {
+  id              Int      @id @default(autoincrement())
+  organizationId  Int
+  categoryId      Int
+  unitId          Int
+  createdByUserId Int?
+  description     String   @db.Text
+  baseRate        Decimal  @db.Decimal(14, 2)
+  taxRate         Decimal  @default(0) @db.Decimal(5, 2)
+  notes           String?  @db.Text
+  isActive        Boolean  @default(true)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  organization   Organization    @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  category       Category        @relation(fields: [categoryId], references: [id])
+  unit           Unit            @relation(fields: [unitId], references: [id])
+  createdBy      User?           @relation("CatalogItemCreator", fields: [createdByUserId], references: [id], onDelete: SetNull)
+  quotationItems QuotationItem[]
+  invoiceItems   InvoiceItem[]
+
+  @@index([organizationId, categoryId, isActive])
+  @@index([organizationId, description(length: 100)])
+}
+
+model Quotation {
+  id                     Int             @id @default(autoincrement())
+  organizationId         Int
+  quotationNo            String          @db.VarChar(50)
+  customerId             Int?
+  projectId              Int?
+  createdByUserId        Int
+  status                 QuotationStatus @default(DRAFT)
+  currencyCode           String          @default("INR") @db.Char(3)
+  customerNameSnapshot   String          @db.VarChar(191)
+  customerEmailSnapshot  String?         @db.VarChar(191)
+  customerPhoneSnapshot  String?         @db.VarChar(40)
+  billingAddressSnapshot String?         @db.Text
+  projectNameSnapshot    String?         @db.VarChar(191)
+  siteAddressSnapshot    String?         @db.Text
+  notes                  String?         @db.Text
+  termsSnapshot          String?         @db.Text
+  subtotal               Decimal         @default(0) @db.Decimal(14, 2)
+  taxRate                Decimal         @default(0) @db.Decimal(5, 2)
+  discountType           DiscountType    @default(AMOUNT)
+  discountValue          Decimal         @default(0) @db.Decimal(14, 2)
+  discountAmount         Decimal         @default(0) @db.Decimal(14, 2)
+  taxAmount              Decimal         @default(0) @db.Decimal(14, 2)
+  total                  Decimal         @default(0) @db.Decimal(14, 2)
+  issueDate              DateTime        @db.Date
+  validUntil             DateTime?       @db.Date
+  sentAt                 DateTime?
+  viewedAt               DateTime?
+  acceptedAt             DateTime?
+  rejectedAt             DateTime?
+  convertedAt            DateTime?
+  createdAt              DateTime        @default(now())
+  updatedAt              DateTime        @updatedAt
+
+  organization Organization        @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  customer     Customer?           @relation(fields: [customerId], references: [id], onDelete: SetNull)
+  project      Project?            @relation(fields: [projectId], references: [id], onDelete: SetNull)
+  createdBy    User                @relation("QuotationCreator", fields: [createdByUserId], references: [id])
+  items        QuotationItem[]
+  revisions    QuotationRevision[]
+  shares       QuotationShare[]
+  events       QuotationEvent[]
+  invoices     Invoice[]
+
+  @@unique([organizationId, quotationNo])
+  @@index([organizationId, status, createdAt])
+  @@index([customerId, createdAt])
+  @@index([projectId])
+}
+
+model QuotationItem {
+  id               Int         @id @default(autoincrement())
+  quotationId      Int
+  catalogItemId    Int?
+  unitId           Int?
+  pricingMode      PricingMode @default(QUANTITY_RATE)
+  description      String      @db.Text
+  unitNameSnapshot String?     @db.VarChar(40)
+  quantity         Decimal     @default(1) @db.Decimal(12, 3)
+  unitPrice        Decimal     @default(0) @db.Decimal(14, 2)
+  taxRate          Decimal     @default(0) @db.Decimal(5, 2)
+  lineSubtotal     Decimal     @default(0) @db.Decimal(14, 2)
+  discountAmount   Decimal     @default(0) @db.Decimal(14, 2)
+  taxAmount        Decimal     @default(0) @db.Decimal(14, 2)
+  lineTotal        Decimal     @default(0) @db.Decimal(14, 2)
+  sortOrder        Int         @default(0)
+  createdAt        DateTime    @default(now())
+  updatedAt        DateTime    @updatedAt
+
+  quotation   Quotation    @relation(fields: [quotationId], references: [id], onDelete: Cascade)
+  catalogItem CatalogItem? @relation(fields: [catalogItemId], references: [id], onDelete: SetNull)
+  unit        Unit?        @relation(fields: [unitId], references: [id], onDelete: SetNull)
+
+  @@index([quotationId, sortOrder])
+  @@index([catalogItemId])
+}
+
+model QuotationRevision {
+  id              Int      @id @default(autoincrement())
+  quotationId     Int
+  revisionNumber  Int
+  snapshot        Json
+  createdByUserId Int?
+  createdAt       DateTime @default(now())
+
+  quotation Quotation @relation(fields: [quotationId], references: [id], onDelete: Cascade)
+  createdBy User?     @relation("RevisionCreator", fields: [createdByUserId], references: [id], onDelete: SetNull)
+
+  @@unique([quotationId, revisionNumber])
+  @@index([createdAt])
+}
+
+model QuotationShare {
+  id            Int           @id @default(autoincrement())
+  quotationId   Int
+  tokenHash     String        @unique @db.VarChar(255)
+  response      ShareResponse @default(PENDING)
+  expiresAt     DateTime?
+  firstViewedAt DateTime?
+  lastViewedAt  DateTime?
+  respondedAt   DateTime?
+  responseNote  String?       @db.Text
+  createdAt     DateTime      @default(now())
+
+  quotation Quotation @relation(fields: [quotationId], references: [id], onDelete: Cascade)
+
+  @@index([quotationId, expiresAt])
+}
+
+model QuotationEvent {
+  id          Int                @id @default(autoincrement())
+  quotationId Int
+  actorUserId Int?
+  eventType   QuotationEventType
+  message     String?            @db.Text
+  metadata    Json?
+  createdAt   DateTime           @default(now())
+
+  quotation Quotation @relation(fields: [quotationId], references: [id], onDelete: Cascade)
+  actor     User?     @relation("QuotationEventActor", fields: [actorUserId], references: [id], onDelete: SetNull)
+
+  @@index([quotationId, createdAt])
+}
+
+model Invoice {
+  id                     Int           @id @default(autoincrement())
+  organizationId         Int
+  invoiceNo              String        @db.VarChar(50)
+  quotationId            Int?
+  customerId             Int?
+  projectId              Int?
+  createdByUserId        Int
+  status                 InvoiceStatus @default(DRAFT)
+  currencyCode           String        @default("INR") @db.Char(3)
+  customerNameSnapshot   String        @db.VarChar(191)
+  customerEmailSnapshot  String?       @db.VarChar(191)
+  customerPhoneSnapshot  String?       @db.VarChar(40)
+  billingAddressSnapshot String?       @db.Text
+  projectNameSnapshot    String?       @db.VarChar(191)
+  siteAddressSnapshot    String?       @db.Text
+  notes                  String?       @db.Text
+  termsSnapshot          String?       @db.Text
+  subtotal               Decimal       @default(0) @db.Decimal(14, 2)
+  taxRate                Decimal       @default(0) @db.Decimal(5, 2)
+  discountType           DiscountType  @default(AMOUNT)
+  discountValue          Decimal       @default(0) @db.Decimal(14, 2)
+  discountAmount         Decimal       @default(0) @db.Decimal(14, 2)
+  taxAmount              Decimal       @default(0) @db.Decimal(14, 2)
+  total                  Decimal       @default(0) @db.Decimal(14, 2)
+  issueDate              DateTime      @db.Date
+  dueDate                DateTime?     @db.Date
+  createdAt              DateTime      @default(now())
+  updatedAt              DateTime      @updatedAt
+
+  organization Organization    @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  quotation    Quotation?      @relation(fields: [quotationId], references: [id], onDelete: SetNull)
+  customer     Customer?       @relation(fields: [customerId], references: [id], onDelete: SetNull)
+  project      Project?        @relation(fields: [projectId], references: [id], onDelete: SetNull)
+  createdBy    User            @relation("InvoiceCreator", fields: [createdByUserId], references: [id])
+  items        InvoiceItem[]
+  payments     PaymentRecord[]
+
+  @@unique([organizationId, invoiceNo])
+  @@index([organizationId, status, issueDate])
+  @@index([customerId, issueDate])
+  @@index([quotationId])
+}
+
+model InvoiceItem {
+  id               Int     @id @default(autoincrement())
+  invoiceId        Int
+  catalogItemId    Int?
+  unitId           Int?
+  description      String  @db.Text
+  unitNameSnapshot String? @db.VarChar(40)
+  quantity         Decimal @default(1) @db.Decimal(12, 3)
+  unitPrice        Decimal @default(0) @db.Decimal(14, 2)
+  taxRate          Decimal @default(0) @db.Decimal(5, 2)
+  lineSubtotal     Decimal @default(0) @db.Decimal(14, 2)
+  discountAmount   Decimal @default(0) @db.Decimal(14, 2)
+  taxAmount        Decimal @default(0) @db.Decimal(14, 2)
+  lineTotal        Decimal @default(0) @db.Decimal(14, 2)
+  sortOrder        Int     @default(0)
+
+  invoice     Invoice      @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+  catalogItem CatalogItem? @relation(fields: [catalogItemId], references: [id], onDelete: SetNull)
+  unit        Unit?        @relation(fields: [unitId], references: [id], onDelete: SetNull)
+
+  @@index([invoiceId, sortOrder])
+  @@index([catalogItemId])
+}
+
+model PaymentRecord {
+  id               Int           @id @default(autoincrement())
+  organizationId   Int
+  invoiceId        Int
+  recordedByUserId Int
+  amount           Decimal       @db.Decimal(14, 2)
+  currencyCode     String        @default("INR") @db.Char(3)
+  paidAt           DateTime
+  method           PaymentMethod
+  reference        String?       @db.VarChar(191)
+  notes            String?       @db.Text
+  createdAt        DateTime      @default(now())
+  updatedAt        DateTime      @updatedAt
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  invoice      Invoice      @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+  recordedBy   User         @relation("PaymentRecorder", fields: [recordedByUserId], references: [id])
+
+  @@index([organizationId, paidAt])
+  @@index([invoiceId, paidAt])
+}
+
+model SubscriptionPlan {
+  id                 Int      @id @default(autoincrement())
+  code               String   @unique @db.VarChar(40)
+  name               String   @db.VarChar(100)
+  description        String?  @db.Text
+  monthlyPrice       Decimal  @default(0) @db.Decimal(14, 2)
+  yearlyPrice        Decimal  @default(0) @db.Decimal(14, 2)
+  currencyCode       String   @default("INR") @db.Char(3)
+  maxMembers         Int?
+  maxQuotationsMonth Int?
+  maxStorageMb       Int?
+  features           Json?
+  isActive           Boolean  @default(true)
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+
+  subscriptions OrganizationSubscription[]
+}
+
+model OrganizationSubscription {
+  id                     Int                @id @default(autoincrement())
+  organizationId         Int
+  planId                 Int
+  provider               BillingProvider    @default(MANUAL)
+  providerCustomerId     String?            @db.VarChar(191)
+  providerSubscriptionId String?            @unique @db.VarChar(191)
+  status                 SubscriptionStatus @default(TRIALING)
+  currentPeriodStart     DateTime?
+  currentPeriodEnd       DateTime?
+  trialEndsAt            DateTime?
+  cancelAtPeriodEnd      Boolean            @default(false)
+  cancelledAt            DateTime?
+  createdAt              DateTime           @default(now())
+  updatedAt              DateTime           @updatedAt
+
+  organization Organization     @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  plan         SubscriptionPlan @relation(fields: [planId], references: [id])
+
+  @@index([organizationId, status])
+}
+
+model UsageCounter {
+  id             Int      @id @default(autoincrement())
+  organizationId Int
+  metric         String   @db.VarChar(60)
+  periodStart    DateTime @db.Date
+  count          Int      @default(0)
+  updatedAt      DateTime @updatedAt
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@unique([organizationId, metric, periodStart])
+}
+
+model AuditLog {
+  id             Int      @id @default(autoincrement())
+  organizationId Int
+  actorUserId    Int?
+  action         String   @db.VarChar(100)
+  entityType     String   @db.VarChar(80)
+  entityId       String   @db.VarChar(80)
+  metadata       Json?
+  ipAddress      String?  @db.VarChar(45)
+  createdAt      DateTime @default(now())
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  actor        User?        @relation("AuditActor", fields: [actorUserId], references: [id], onDelete: SetNull)
+
+  @@index([organizationId, createdAt])
+  @@index([entityType, entityId])
 }

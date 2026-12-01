@@ -1,172 +1,37 @@
+import { Prisma } from "@prisma/client";
 import prisma from "../lib/prisma.js";
 
+const toApiPayment = (payment: {
+  id: number;
+  organizationId: number;
+  invoiceId: number;
+  recordedByUserId: number;
+  amount: Prisma.Decimal;
+  currencyCode: string;
+  paidAt: Date;
+  method: string;
+  reference: string | null;
+  notes: string | null;
+  createdAt: Date;
+  updatedAt: Date;
+}) => ({
+  id: payment.id,
+  organizationId: payment.organizationId,
+  invoiceId: payment.invoiceId,
+  recordedById: payment.recordedByUserId,
+  amount: Number(payment.amount),
+  currencyCode: payment.currencyCode,
+  date: payment.paidAt,
+  method: payment.method,
+  reference: payment.reference,
+  notes: payment.notes,
+  createdAt: payment.createdAt,
+  updatedAt: payment.updatedAt,
+});
+
 export const paymentRepository = {
-  list(userId: number) {
-    return prisma.payment.findMany({
-      where: { createdById: userId },
-      // include: {
-      //   invoice: { select: { id: true, clientName: true, grandTotal: true } },
-      // },
-      orderBy: [{ date: "desc" }, { id: "desc" }],
-    });
-  },
-  findOwned(id: number, userId: number) {
-    return prisma.payment.findFirst({ where: { id, createdById: userId } });
-  },
-  invoice(invoiceId: number, userId: number) {
-    return prisma.invoice.findFirst({
-      where: { id: invoiceId, createdById: userId },
-      include: { payments: true },
-    });
-  },
-  async create(
-    userId: number,
-    input: {
-      invoiceId: number;
-      amount: number;
-      date: Date;
-      method: string;
-      reference: string | null;
-      notes: string | null;
-    },
-  ) {
-    return prisma.$transaction(
-      async (tx) => {
-        const invoice = await tx.invoice.findFirst({
-          where: { id: input.invoiceId, createdById: userId },
-          include: { payments: true },
-        });
-        if (!invoice) return null;
-        const total =
-          invoice.payments.reduce((sum, p) => sum + p.amount, 0) + input.amount;
-        if (total > invoice.grandTotal + 0.005)
-          throw new Error("PAYMENT_EXCEEDS_BALANCE");
-        const payment = await tx.payment.create({
-          data: { ...input, createdById: userId },
-          include: {
-            invoice: {
-              select: { id: true, clientName: true, grandTotal: true },
-            },
-          },
-        });
-        await tx.invoice.update({
-          where: { id: invoice.id },
-          data: {
-            paymentStatus:
-              total >= invoice.grandTotal - 0.005 ? "PAID" : "PARTIAL",
-          },
-        });
-        return payment;
-      },
-      { isolationLevel: "Serializable" },
-    );
-  },
-  async update(
-    id: number,
-    userId: number,
-    input: {
-      invoiceId: number;
-      amount: number;
-      date: Date;
-      method: string;
-      reference: string | null;
-      notes: string | null;
-    },
-  ) {
-    return prisma.$transaction(
-      async (tx) => {
-        const existing = await tx.payment.findFirst({
-          where: { id, createdById: userId },
-        });
-        if (!existing) return null;
-        const oldInvoice = await tx.invoice.findFirst({
-          where: { id: existing.invoiceId, createdById: userId },
-          include: { payments: true },
-        });
-        const newInvoice =
-          existing.invoiceId === input.invoiceId
-            ? oldInvoice
-            : await tx.invoice.findFirst({
-                where: { id: input.invoiceId, createdById: userId },
-                include: { payments: true },
-              });
-        if (!newInvoice) return null;
-        const newTotal =
-          newInvoice.payments
-            .filter((p) => p.id !== id)
-            .reduce((sum, p) => sum + p.amount, 0) + input.amount;
-        if (newTotal > newInvoice.grandTotal + 0.005)
-          throw new Error("PAYMENT_EXCEEDS_BALANCE");
-        const payment = await tx.payment.update({
-          where: { id },
-          data: { ...input, createdById: userId },
-          include: {
-            invoice: {
-              select: { id: true, clientName: true, grandTotal: true },
-            },
-          },
-        });
-        await tx.invoice.update({
-          where: { id: newInvoice.id },
-          data: {
-            paymentStatus:
-              newTotal >= newInvoice.grandTotal - 0.005
-                ? "PAID"
-                : newTotal > 0
-                  ? "PARTIAL"
-                  : "UNPAID",
-          },
-        });
-        if (oldInvoice && oldInvoice.id !== newInvoice.id) {
-          const oldTotal = oldInvoice.payments
-            .filter((p) => p.id !== id)
-            .reduce((sum, p) => sum + p.amount, 0);
-          await tx.invoice.update({
-            where: { id: oldInvoice.id },
-            data: {
-              paymentStatus:
-                oldTotal >= oldInvoice.grandTotal - 0.005
-                  ? "PAID"
-                  : oldTotal > 0
-                    ? "PARTIAL"
-                    : "UNPAID",
-            },
-          });
-        }
-        return payment;
-      },
-      { isolationLevel: "Serializable" },
-    );
-  },
-  async delete(id: number, userId: number) {
-    return prisma.$transaction(
-      async (tx) => {
-        const payment = await tx.payment.findFirst({
-          where: { id, createdById: userId },
-        });
-        if (!payment) return false;
-        await tx.payment.delete({ where: { id } });
-        const invoice = await tx.invoice.findFirst({
-          where: { id: payment.invoiceId, createdById: userId },
-          include: { payments: true },
-        });
-        if (invoice) {
-          const total = invoice.payments.reduce((sum, p) => sum + p.amount, 0);
-          await tx.invoice.update({
-            where: { id: invoice.id },
-            data: {
-              paymentStatus:
-                total >= invoice.grandTotal - 0.005
-                  ? "PAID"
-                  : total > 0
-                    ? "PARTIAL"
-                    : "UNPAID",
-            },
-          });
-        }
-        return true;
-      },
-      { isolationLevel: "Serializable" },
-    );
-  },
+  async list(organizationId: number) { const payments = await prisma.paymentRecord.findMany({ where: { organizationId }, orderBy: [{ paidAt: "desc" }, { id: "desc" }] }); return payments.map(toApiPayment); },
+  async create(userId: number, organizationId: number, input: { invoiceId: number; amount: number; date: Date; method: string; reference: string | null; notes: string | null }) { const payment = await prisma.$transaction(async tx => { const invoice = await tx.invoice.findFirst({ where: { id: input.invoiceId, organizationId }, include: { payments: true } }); if (!invoice) return null; const paid = invoice.payments.reduce((s, p) => s + Number(p.amount), 0) + input.amount; if (paid > Number(invoice.total) + 0.005) throw Error("PAYMENT_EXCEEDS_BALANCE"); return tx.paymentRecord.create({ data: { organizationId, invoiceId: invoice.id, recordedByUserId: userId, amount: input.amount, paidAt: input.date, method: input.method as Prisma.PaymentRecordCreateInput["method"], reference: input.reference, notes: input.notes } }); }, { isolationLevel: "Serializable" }); return payment ? toApiPayment(payment) : null; },
+  async update(id: number, userId: number, organizationId: number, input: { invoiceId: number; amount: number; date: Date; method: string; reference: string | null; notes: string | null }) { const payment = await prisma.$transaction(async tx => { const old = await tx.paymentRecord.findFirst({ where: { id, organizationId } }); if (!old) return null; const inv = await tx.invoice.findFirst({ where: { id: input.invoiceId, organizationId }, include: { payments: true } }); if (!inv) return null; const paid = inv.payments.filter(p => p.id !== id).reduce((s, p) => s + Number(p.amount), 0) + input.amount; if (paid > Number(inv.total) + 0.005) throw Error("PAYMENT_EXCEEDS_BALANCE"); return tx.paymentRecord.update({ where: { id }, data: { invoiceId: inv.id, recordedByUserId: userId, amount: input.amount, paidAt: input.date, method: input.method as Prisma.PaymentRecordUpdateInput["method"], reference: input.reference, notes: input.notes } }); }, { isolationLevel: "Serializable" }); return payment ? toApiPayment(payment) : null; },
+  async delete(id: number, _userId: number, organizationId: number) { const result = await prisma.paymentRecord.deleteMany({ where: { id, organizationId } }); return result.count > 0; }
 };
