@@ -1,7 +1,12 @@
 import { randomBytes } from "node:crypto";
 import bcrypt from "bcrypt";
-import type { RegisterUserBody, UpdateProfileBody } from "../types/api.js";
-import type { UploadedFields } from "../middleware/multer.middleware.js";
+import { Prisma, type User } from "@prisma/client";
+import type { RegisterUserBody } from "../types/api.js";
+import {
+  isAllowedImage,
+  MAX_IMAGE_SIZE,
+  type UploadedFields,
+} from "../middleware/multer.middleware.js";
 import { ApiError } from "../utils/apierror.js";
 import {
   generateAccessToken,
@@ -9,7 +14,11 @@ import {
   verifyRefreshToken,
 } from "../utils/jwt.js";
 import { authRepository } from "../repositories/auth.repository.js";
-import { uploadToCloudinary } from "../utils/cloudinary.js";
+import {
+  deleteFromCloudinary,
+  uploadToCloudinary,
+} from "../utils/cloudinary.js";
+import { optionalText } from "../utils/text.js";
 
 const GUEST_ACCOUNT_EMAIL = "guest@quickquote.local";
 
@@ -35,37 +44,96 @@ export const authService = {
       throw new ApiError(409, "This email address is reserved.");
     if (await authRepository.findByEmail(normalizedEmail))
       throw new ApiError(409, "User already exists");
-    const logoFile = files?.logo?.[0];
-    const signatureFile = files?.signature?.[0];
-    let logoUrl: string | null = null;
-    let signatureUrl: string | null = null;
-    if (logoFile)
-      logoUrl = (
-        await uploadToCloudinary(logoFile.buffer, "quickquote/users/logos")
-      ).secure_url;
-    if (signatureFile)
-      signatureUrl = (
-        await uploadToCloudinary(
-          signatureFile.buffer,
-          "quickquote/users/signatures",
-        )
-      ).secure_url;
     const hashedPassword = await bcrypt.hash(password, 10);
-    return authRepository.createRegisteredUser({
-      name: name.trim(),
-      email: normalizedEmail,
-      password: hashedPassword,
-      companyName,
-      mobileNumber,
-      alternateMobile,
-      website,
-      gstNumber,
-      panNumber,
-      services,
-      address,
-      logo: logoUrl,
-      signature: signatureUrl,
-    });
+    let user;
+    try {
+      user = await authRepository.createRegisteredUser({
+        name: name.trim(),
+        email: normalizedEmail,
+        password: hashedPassword,
+        companyName: optionalText(companyName),
+        mobileNumber: optionalText(mobileNumber),
+        alternateMobile: optionalText(alternateMobile),
+        website: optionalText(website),
+        gstNumber: optionalText(gstNumber),
+        panNumber: optionalText(panNumber),
+        services: optionalText(services),
+        address: optionalText(address),
+      });
+    } catch (error) {
+      // A concurrent registration can win the race after the existence check.
+      if (
+        error instanceof Prisma.PrismaClientKnownRequestError &&
+        error.code === "P2002"
+      )
+        throw new ApiError(409, "User already exists");
+      throw error;
+    }
+    // The account exists from here on; image problems only produce warnings.
+    return this.attachRegistrationImages(user, files);
+  },
+
+  /**
+   * Best-effort upload of the optional logo and signature for a newly created
+   * user. Never throws: each image that can't be stored is skipped and
+   * reported in `warnings` so the user can add it later from their profile.
+   */
+  async attachRegistrationImages<T extends { id: number }>(
+    user: T,
+    files?: UploadedFields,
+  ): Promise<T & { warnings: string[] }> {
+    const warnings: string[] = [];
+    const images = [
+      { field: "logo", label: "Logo", folder: "quickquote/users/logos" },
+      {
+        field: "signature",
+        label: "Signature",
+        folder: "quickquote/users/signatures",
+      },
+    ] as const;
+
+    const uploads = await Promise.all(
+      images.map(async ({ field, label, folder }) => {
+        const file = files?.[field]?.[0];
+        if (!file) return null;
+        if (file.size > MAX_IMAGE_SIZE || !isAllowedImage(file.buffer)) {
+          warnings.push(
+            `${label} was skipped: only JPG, PNG or WEBP images up to 5 MB are allowed. You can add it from your profile.`,
+          );
+          return null;
+        }
+        try {
+          return { field, upload: await uploadToCloudinary(file.buffer, folder) };
+        } catch (error) {
+          console.error(`Registration ${field} upload failed:`, error);
+          warnings.push(
+            `${label} could not be uploaded. You can add it from your profile.`,
+          );
+          return null;
+        }
+      }),
+    );
+
+    const uploaded = uploads.filter((entry) => entry !== null);
+    if (uploaded.length === 0) return { ...user, warnings };
+
+    try {
+      const updated = await authRepository.saveImages(
+        user.id,
+        Object.fromEntries(
+          uploaded.map(({ field, upload }) => [field, upload.secure_url]),
+        ),
+      );
+      return { ...user, ...updated, warnings };
+    } catch (error) {
+      console.error("Saving registration images failed:", error);
+      // Nothing references these uploads, so remove them.
+      await deleteFromCloudinary(uploaded.map(({ upload }) => upload));
+      warnings.push(
+        "Images could not be saved. You can add them from your profile.",
+      );
+      return { ...user, warnings };
+    }
   },
 
   async login(email: string, password: string) {
@@ -74,7 +142,7 @@ export const authService = {
     // avoid exposing which email addresses are registered.
     if (!user || !(await bcrypt.compare(password, user.password)))
       throw new ApiError(401, "Invalid email or password");
-    const tokens = await this.generateTokens(user.id);
+    const tokens = await this.generateTokens(user);
     // const loggedInUser = await authRepository.findAuthenticatedUser(user.id);
     return { ...tokens };
   },
@@ -87,23 +155,11 @@ export const authService = {
     );
     if (user.role !== "GUEST")
       throw new ApiError(409, "The configured guest account is unavailable.");
-    return { ...(await this.generateTokens(user.id)) };
+    return { ...(await this.generateTokens(user)) };
   },
 
   logout(userId: number) {
     return authRepository.saveRefreshToken(userId, null);
-  },
-
-  async currentUser(userId: number) {
-    const user = await authRepository.findProfile(userId);
-    if (!user) throw new ApiError(404, "User not found.");
-    return user;
-  },
-
-  async listUsers(role: string) {
-    if (role !== "ADMIN")
-      throw new ApiError(403, "You are not allowed to view users.");
-    return authRepository.findUsers();
   },
 
   async refreshSession(token: string) {
@@ -112,81 +168,21 @@ export const authService = {
       const user = await authRepository.findById(decoded.id);
       if (!user || token !== user.refreshToken)
         throw new ApiError(401, "Invalid refresh token");
-      return this.generateTokens(user.id);
+      return this.generateTokens(user);
     } catch {
       throw new ApiError(401, "Invalid refresh token");
     }
   },
 
-  async updateProfile(
-    userId: number,
-    body: UpdateProfileBody,
-    files?: UploadedFields,
-  ) {
-    const logoFile = files?.logo?.[0];
-    const signatureFile = files?.signature?.[0];
-    const [logo, signature] = await Promise.all([
-      logoFile
-        ? uploadToCloudinary(logoFile.buffer, "quickquote/users/logos")
-        : undefined,
-      signatureFile
-        ? uploadToCloudinary(
-            signatureFile.buffer,
-            "quickquote/users/signatures",
-          )
-        : undefined,
-    ]);
-    const user = await authRepository.findById(userId);
-    if (!user) throw new ApiError(404, "User not found.");
-    const optionalText = (value: string | null | undefined) =>
-      value == null ? value : value.trim() || null;
-    return authRepository.updateProfile(userId, {
-      ...(body.name !== undefined && { name: body.name.trim() }),
-      ...(body.companyName !== undefined && {
-        companyName: optionalText(body.companyName),
-      }),
-      ...(body.mobileNumber !== undefined && {
-        mobileNumber: optionalText(body.mobileNumber),
-      }),
-      ...(body.alternateMobile !== undefined && {
-        alternateMobile: optionalText(body.alternateMobile),
-      }),
-      ...(body.website !== undefined && {
-        website: optionalText(body.website),
-      }),
-      ...(body.gstNumber !== undefined && {
-        gstNumber: optionalText(body.gstNumber),
-      }),
-      ...(body.panNumber !== undefined && {
-        panNumber: optionalText(body.panNumber),
-      }),
-      ...(body.services !== undefined && {
-        services: optionalText(body.services),
-      }),
-      ...(body.address !== undefined && {
-        address: optionalText(body.address),
-      }),
-      ...(logo && { logo: logo.secure_url }),
-      ...(signature && { signature: signature.secure_url }),
-    });
-  },
-
+  // Callers already hold the user, so no extra lookup here. Failures propagate
+  // to the error middleware, which logs them and hides details in production.
   async generateTokens(
-    userId: number,
+    user: Pick<User, "id" | "email" | "name">,
   ): Promise<{ accessToken: string; refreshToken: string }> {
-    try {
-      const user = await authRepository.findById(userId);
-      if (!user) throw new ApiError(404, "User not found");
-      const accessToken = generateAccessToken(user);
-      const refreshToken = generateRefreshToken(user.id);
-      await authRepository.saveRefreshToken(user.id, refreshToken);
-      return { accessToken, refreshToken };
-    } catch {
-      throw new ApiError(
-        500,
-        "Something went wrong while generating access token",
-      );
-    }
+    const accessToken = generateAccessToken(user);
+    const refreshToken = generateRefreshToken(user.id);
+    await authRepository.saveRefreshToken(user.id, refreshToken);
+    return { accessToken, refreshToken };
   },
 
   guestPasswordHash() {

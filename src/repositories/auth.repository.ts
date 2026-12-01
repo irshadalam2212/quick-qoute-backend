@@ -42,6 +42,13 @@ export const authRepository = {
       select: { ...userProfileSelect, updatedAt: false },
     });
   },
+  saveImages(id: number, data: { logo?: string; signature?: string }) {
+    return prisma.user.update({
+      where: { id },
+      data,
+      select: { ...userProfileSelect, updatedAt: false },
+    });
+  },
   findAuthenticatedUser(id: number) {
     return prisma.user.findUnique({
       where: { id },
@@ -60,32 +67,6 @@ export const authRepository = {
         companyName: "QuickQuote Demo",
         services: "Construction and interior work",
       },
-      select: userProfileSelect,
-    });
-  },
-  findProfile(id: number) {
-    return prisma.user.findUnique({ where: { id }, select: userProfileSelect });
-  },
-  findUsers() {
-    return prisma.user.findMany({
-      select: {
-        id: true,
-        name: true,
-        email: true,
-        companyName: true,
-        mobileNumber: true,
-        alternateMobile: true,
-        logo: true,
-        role: true,
-        createdAt: true,
-      },
-      orderBy: { createdAt: "desc" },
-    });
-  },
-  updateProfile(id: number, data: Prisma.UserUpdateInput) {
-    return prisma.user.update({
-      where: { id },
-      data,
       select: userProfileSelect,
     });
   },
