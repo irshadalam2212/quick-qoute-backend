@@ -28,19 +28,14 @@ const getItemById = asyncHandler<ItemParams>(async (req, res) => {
 const updateItem = asyncHandler<ItemParams, Partial<ItemBody>>(
   async (req, res) => {
     const user = getAuthUser(req);
-    await itemService.update(
-      Number(req.params.itemId),
-      user.id,
-      user.organizationId,
-      req.body,
-    );
+    await itemService.update(Number(req.params.itemId), user.organizationId, req.body);
     return res.status(200).json(new ApiResponse(200, [], "Item updated"));
   },
 );
 
 const deleteItem = asyncHandler<ItemParams>(async (req, res) => {
   const user = getAuthUser(req);
-  await itemService.delete(Number(req.params.itemId), user.id, user.organizationId);
+  await itemService.delete(Number(req.params.itemId), user.organizationId);
   return res.status(200).json(new ApiResponse(200, {}, "Item deleted"));
 });
 

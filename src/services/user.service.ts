@@ -1,9 +1,25 @@
+import type { UploadApiResponse } from "cloudinary";
 import type { UpdateProfileBody } from "../types/api.js";
 import type { UploadedFields } from "../middleware/multer.middleware.js";
 import { ApiError } from "../utils/apierror.js";
-import { uploadToCloudinary } from "../utils/cloudinary.js";
+import {
+  deleteCloudinaryUrls,
+  deleteFromCloudinary,
+  uploadToCloudinary,
+} from "../utils/cloudinary.js";
 import { optionalText } from "../utils/text.js";
 import { userRepository } from "../repositories/user.repository.js";
+
+const ORG_FIELDS = [
+  "companyName",
+  "mobileNumber",
+  "alternateMobile",
+  "website",
+  "gstNumber",
+  "panNumber",
+  "services",
+  "address",
+] as const;
 
 export const userService = {
   async getProfile(userId: number, organizationId: number) {
@@ -21,59 +37,75 @@ export const userService = {
   async updateProfile(
     userId: number,
     organizationId: number,
+    isAdmin: boolean,
     body: UpdateProfileBody,
     files?: UploadedFields,
   ) {
     const logoFile = files?.logo?.[0];
     const signatureFile = files?.signature?.[0];
-    const [logo, signature] = await Promise.all([
-      logoFile
-        ? uploadToCloudinary(logoFile.buffer, "quickquote/users/logos")
-        : undefined,
-      signatureFile
-        ? uploadToCloudinary(
-            signatureFile.buffer,
-            "quickquote/users/signatures",
-          )
-        : undefined,
-    ]);
-    if (!(await userRepository.findProfile(userId, organizationId)))
-      throw new ApiError(404, "User not found.");
 
-    await userRepository.updateProfile({
-      userId,
-      organizationId,
-      ...(body.name !== undefined && { name: body.name.trim() }),
-      ...(body.companyName !== undefined && {
-        companyName: optionalText(body.companyName),
-      }),
-      ...(body.mobileNumber !== undefined && {
-        mobileNumber: optionalText(body.mobileNumber),
-      }),
-      ...(body.alternateMobile !== undefined && {
-        alternateMobile: optionalText(body.alternateMobile),
-      }),
-      ...(body.website !== undefined && {
-        website: optionalText(body.website),
-      }),
-      ...(body.gstNumber !== undefined && {
-        gstNumber: optionalText(body.gstNumber),
-      }),
-      ...(body.panNumber !== undefined && {
-        panNumber: optionalText(body.panNumber),
-      }),
-      ...(body.services !== undefined && {
-        services: optionalText(body.services),
-      }),
-      ...(body.address !== undefined && {
-        address: optionalText(body.address),
-      }),
-    });
-    if (logo || signature) {
-      await userRepository.updateOrganizationImages(organizationId, {
-        ...(logo && { logoUrl: logo.secure_url }),
-        ...(signature && { signatureUrl: signature.secure_url }),
+    const current = await userRepository.findProfile(userId, organizationId);
+    if (!current) throw new ApiError(404, "User not found.");
+
+    // Company details and branding are shared by the whole workspace. The profile form
+    // always posts every field, so only genuine changes count as editing them.
+    const touchesWorkspace =
+      Boolean(logoFile || signatureFile) ||
+      ORG_FIELDS.some(
+        (field) =>
+          body[field] !== undefined &&
+          (optionalText(body[field]) ?? null) !== (current[field] ?? null),
+      );
+    if (touchesWorkspace && !isAdmin)
+      throw new ApiError(403, "Only workspace admins can change company details.");
+
+    const uploaded: UploadApiResponse[] = [];
+    const track = async (
+      buffer: Buffer | undefined,
+      folder: string,
+    ): Promise<UploadApiResponse | undefined> => {
+      if (!buffer) return undefined;
+      const result = await uploadToCloudinary(buffer, folder);
+      uploaded.push(result);
+      return result;
+    };
+
+    try {
+      const [logo, signature] = await Promise.all([
+        track(logoFile?.buffer, "quickquote/organizations/logos"),
+        track(signatureFile?.buffer, "quickquote/organizations/signatures"),
+      ]);
+
+      const orgUpdates = isAdmin
+        ? Object.fromEntries(
+            ORG_FIELDS.filter((field) => body[field] !== undefined).map((field) => [
+              field,
+              optionalText(body[field]),
+            ]),
+          )
+        : {};
+
+      await userRepository.updateProfile({
+        userId,
+        organizationId,
+        ...(body.name !== undefined && { name: body.name.trim() }),
+        ...orgUpdates,
       });
+      if (logo || signature) {
+        await userRepository.updateOrganizationImages(organizationId, {
+          ...(logo && { logoUrl: logo.secure_url }),
+          ...(signature && { signatureUrl: signature.secure_url }),
+        });
+        // The replaced images are now unreferenced.
+        await deleteCloudinaryUrls([
+          logo ? current.logo : null,
+          signature ? current.signature : null,
+        ]);
+      }
+    } catch (error) {
+      // Nothing references these uploads if the update failed.
+      await deleteFromCloudinary(uploaded);
+      throw error;
     }
     return userRepository.findProfile(userId, organizationId);
   },

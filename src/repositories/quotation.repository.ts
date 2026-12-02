@@ -45,13 +45,6 @@ const toApiQuotation = (quote: Prisma.QuotationGetPayload<{ include: typeof quot
 });
 
 export const quotationRepository = {
-  async getPrefix(organizationId: number, fallbackPrefix: string) {
-    const settings = await prisma.organizationSettings.findUnique({
-      where: { organizationId },
-      select: { quotationPrefix: true },
-    });
-    return settings?.quotationPrefix?.trim() || fallbackPrefix;
-  },
   findNumbers(organizationId: number, prefix: string) {
     return prisma.quotation.findMany({
       where: { organizationId, quotationNo: { startsWith: prefix } },
@@ -71,7 +64,7 @@ export const quotationRepository = {
         },
       });
       await tx.quotationEvent.create({
-        data: { quotationId: row.id, eventType: "CREATED" },
+        data: { quotationId: row.id, actorUserId: row.createdByUserId, eventType: "CREATED" },
       });
       return apiRow;
     });
@@ -102,9 +95,10 @@ export const quotationRepository = {
     items: Omit<Prisma.QuotationItemCreateManyInput, "quotationId">[],
   ) {
     return prisma.$transaction(async (tx) => {
-      const current = await tx.quotation.findFirst({ where: { id, organizationId } });
-      if (!current) return null;
-      await tx.quotation.updateMany({ where: { id, organizationId }, data });
+      // The write comes first so concurrent updates queue on the row lock and the
+      // revision count below is read only after the previous update committed.
+      const updated = await tx.quotation.updateMany({ where: { id, organizationId }, data });
+      if (updated.count === 0) return null;
       await tx.quotationItem.deleteMany({ where: { quotationId: id } });
       await tx.quotationItem.createMany({
         data: items.map((item) => ({ ...item, quotationId: id })),
@@ -115,7 +109,11 @@ export const quotationRepository = {
       });
       if (!row) return null;
       const apiRow = toApiQuotation(row);
-      const revisionCount = await tx.quotationRevision.count({ where: { quotationId: id } });
+      const latest = await tx.quotationRevision.aggregate({
+        where: { quotationId: id },
+        _max: { revisionNumber: true },
+      });
+      const revisionCount = latest._max.revisionNumber ?? 0;
       await tx.quotationRevision.create({
         data: {
           quotationId: id,

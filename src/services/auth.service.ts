@@ -12,6 +12,7 @@ import { ApiError } from "../utils/apierror.js";
 import {
   generateAccessToken,
   generateRefreshToken,
+  isTokenError,
   verifyRefreshToken,
 } from "../utils/jwt.js";
 import { authRepository } from "../repositories/auth.repository.js";
@@ -21,8 +22,13 @@ import {
 } from "../utils/cloudinary.js";
 import { optionalText } from "../utils/text.js";
 
-const GUEST_ACCOUNT_EMAIL = "guest@quickquote.local";
-const REFRESH_SESSION_DAYS = 30;
+const LEGACY_GUEST_EMAIL = "guest@quickquote.local";
+const GUEST_EMAIL_DOMAIN = "@guest.quickquote.local";
+const GUEST_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
+const GUEST_CLEANUP_INTERVAL_MS = 60 * 60 * 1000;
+// Compared against when the email is unknown so login timing does not reveal which emails exist.
+const DUMMY_PASSWORD_HASH = bcrypt.hashSync("quickquote-dummy-password", 10);
+let lastGuestCleanup = 0;
 const tokenHash = (token: string) =>
   createHash("sha256").update(token).digest("hex");
 const slugify = (value: string) =>
@@ -73,8 +79,6 @@ const safeRegistrationProfile = (user: {
   };
 };
 
-let guestPasswordHashPromise: Promise<string> | undefined;
-
 export const authService = {
   async register(body: RegisterUserBody, files?: UploadedFields) {
     const {
@@ -91,7 +95,10 @@ export const authService = {
       address,
     } = body;
     const normalizedEmail = email.toLowerCase().trim();
-    if (normalizedEmail === GUEST_ACCOUNT_EMAIL)
+    if (
+      normalizedEmail === LEGACY_GUEST_EMAIL ||
+      normalizedEmail.endsWith(GUEST_EMAIL_DOMAIN)
+    )
       throw new ApiError(409, "This email address is reserved.");
     if (await authRepository.findByEmail(normalizedEmail))
       throw new ApiError(409, "User already exists");
@@ -126,7 +133,6 @@ export const authService = {
     if (!membership) throw new ApiError(500, "Organization setup failed.");
     const profile = safeRegistrationProfile(user);
     const warnings = await this.attachRegistrationImages(
-      user.id,
       membership.organizationId,
       files,
     );
@@ -134,7 +140,6 @@ export const authService = {
   },
 
   async attachRegistrationImages(
-    userId: number,
     organizationId: number,
     files?: UploadedFields,
   ): Promise<string[]> {
@@ -174,54 +179,60 @@ export const authService = {
       await deleteFromCloudinary(uploaded.map(({ upload }) => upload));
       warnings.push("Images could not be saved. You can add them from your profile.");
     }
-    void userId;
     return warnings;
   },
 
   async login(email: string, password: string) {
     const user = await authRepository.findByEmail(email.toLowerCase().trim());
-    if (!user || user.status !== "ACTIVE" || !(await bcrypt.compare(password, user.passwordHash)))
+    const passwordOk = await bcrypt.compare(
+      password,
+      user?.passwordHash ?? DUMMY_PASSWORD_HASH,
+    );
+    if (!user || user.status !== "ACTIVE" || !passwordOk)
       throw new ApiError(401, "Invalid email or password");
     const membership = organizationContext(user);
     if (!membership) throw new ApiError(403, "No active organization membership.");
     return this.generateTokens(user, membership.organizationId);
   },
 
+  /** Each demo visitor gets an isolated throwaway workspace, never shared data. */
   async startGuestSession() {
-    const existing = await authRepository.findByEmail(GUEST_ACCOUNT_EMAIL);
-    let user = existing;
-    if (!user) {
-      guestPasswordHashPromise ??= bcrypt.hash(randomBytes(32).toString("hex"), 10);
-      try {
-        user = await authRepository.createRegisteredUser({
-          name: "Guest User",
-          email: GUEST_ACCOUNT_EMAIL,
-          passwordHash: await guestPasswordHashPromise,
-          companyName: "QuickQuote Demo",
-          organizationSlug: `quickquote-demo-${randomBytes(3).toString("hex")}`,
-          services: "Construction and interior work",
-        });
-      } catch (error) {
-        if (!(error instanceof Prisma.PrismaClientKnownRequestError) || error.code !== "P2002") throw error;
-        user = await authRepository.findByEmail(GUEST_ACCOUNT_EMAIL);
-      }
-    }
-    if (!user) throw new ApiError(500, "Guest account setup failed.");
+    this.cleanupStaleGuests();
+    const id = randomBytes(6).toString("hex");
+    const user = await authRepository.createRegisteredUser({
+      name: "Guest User",
+      email: `guest-${id}${GUEST_EMAIL_DOMAIN}`,
+      passwordHash: await bcrypt.hash(randomBytes(32).toString("hex"), 10),
+      companyName: "QuickQuote Demo",
+      organizationSlug: `guest-demo-${id}`,
+      services: "Construction and interior work",
+    });
     const membership = organizationContext(user);
-    if (!membership) throw new ApiError(403, "Guest organization is unavailable.");
+    if (!membership) throw new ApiError(500, "Guest account setup failed.");
     return this.generateTokens(user, membership.organizationId);
   },
 
-  async logout(_userId: number, refreshToken?: string) {
-    if (refreshToken) await authRepository.revokeSession(tokenHash(refreshToken));
+  /** Best-effort, throttled housekeeping; never blocks or fails a request. */
+  cleanupStaleGuests(): void {
+    const now = Date.now();
+    if (now - lastGuestCleanup < GUEST_CLEANUP_INTERVAL_MS) return;
+    lastGuestCleanup = now;
+    authRepository
+      .deleteStaleGuests(new Date(now - GUEST_RETENTION_MS))
+      .catch((error) => console.error("Guest cleanup failed:", error));
+  },
+
+  async logout(userId: number, refreshToken?: string) {
+    if (refreshToken) await authRepository.revokeSession(userId, tokenHash(refreshToken));
   },
 
   async refreshSession(token: string) {
     let decoded;
     try {
       decoded = verifyRefreshToken(token);
-    } catch {
-      throw new ApiError(401, "Invalid refresh token");
+    } catch (error) {
+      if (isTokenError(error)) throw new ApiError(401, "Invalid refresh token");
+      throw error;
     }
     const hash = tokenHash(token);
     const session = await authRepository.findSession(hash);
@@ -229,20 +240,32 @@ export const authService = {
       throw new ApiError(401, "Invalid refresh token");
     const user = await authRepository.findAccessUser(session.userId, session.organizationId);
     if (!user) throw new ApiError(401, "Invalid refresh token");
-    return this.generateTokens(session.user, session.organizationId, session.id);
+    return this.generateTokens(session.user, session.organizationId, {
+      id: session.id,
+      currentHash: hash,
+    });
   },
 
   async generateTokens(
     user: Pick<User, "id" | "email" | "name">,
     organizationId: number,
-    sessionId?: number,
+    rotate?: { id: number; currentHash: string },
   ): Promise<{ accessToken: string; refreshToken: string }> {
-    const accessToken = generateAccessToken(user as User, organizationId);
+    const accessToken = generateAccessToken(user, organizationId);
     const refreshToken = generateRefreshToken(user.id, organizationId);
-    const expiresAt = new Date(Date.now() + REFRESH_SESSION_DAYS * 24 * 60 * 60 * 1000);
-    if (sessionId) {
-      await authRepository.rotateSession(sessionId, tokenHash(refreshToken), expiresAt);
+    // The stored session lives exactly as long as the token itself.
+    const expiresAt = new Date(verifyRefreshToken(refreshToken).exp * 1000);
+    if (rotate) {
+      const rotated = await authRepository.rotateSession(
+        rotate.id,
+        rotate.currentHash,
+        tokenHash(refreshToken),
+        expiresAt,
+      );
+      // Another request already used this refresh token.
+      if (!rotated) throw new ApiError(401, "Invalid refresh token");
     } else {
+      await authRepository.pruneSessions(user.id);
       await authRepository.createSession({
         userId: user.id,
         organizationId,

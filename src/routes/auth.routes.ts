@@ -17,7 +17,9 @@ import {
   requireMultipart,
 } from "../middleware/multer.middleware.js";
 import {
+  guestRateLimit,
   loginRateLimit,
+  refreshRateLimit,
   registerRateLimit,
 } from "../middleware/login-rate-limit.middleware.js";
 
@@ -46,8 +48,8 @@ router
     registerUser
   );
 router.route("/login").post(loginRateLimit, userLoginValidator(), validate, login);
-router.route("/guest-login").post(guestLogin);
-router.route("/refresh-token").post(refreshAccessToken);
+router.route("/guest-login").post(guestRateLimit, guestLogin);
+router.route("/refresh-token").post(refreshRateLimit, refreshAccessToken);
 
 //secure auth routes
 router.route("/logout").post(verifyJWT, logout);

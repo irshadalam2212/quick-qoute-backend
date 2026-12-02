@@ -4,22 +4,35 @@ import { itemRepository } from "../repositories/item.repository.js";
 import prisma from "../lib/prisma.js";
 
 const optionalNumber = (value: unknown): number | undefined =>
-  value === undefined ? undefined : Number(value);
+  value === undefined || value === null ? undefined : Number(value);
+
+const assertCategory = async (categoryId: number, organizationId: number) => {
+  const category = await prisma.category.findFirst({
+    where: { id: categoryId, organizationId, isActive: true },
+    select: { id: true },
+  });
+  if (!category) throw new ApiError(400, "Choose a category in this workspace.");
+  return category.id;
+};
+
+const assertUnit = async (unitId: number) => {
+  const unit = await prisma.unit.findFirst({
+    where: { id: unitId, isActive: true },
+    select: { id: true },
+  });
+  if (!unit) throw new ApiError(400, "Choose a valid unit of measure.");
+  return unit.id;
+};
 
 export const itemService = {
   async create(userId: number, organizationId: number, body: ItemBody) {
     const { description, categoryId, unitId, baseRate, taxRate, notes } = body;
-    const category = await prisma.category.findFirst({
-      where: { id: Number(categoryId), organizationId, isActive: true },
-      select: { id: true },
-    });
-    if (!category) throw new ApiError(400, "Choose a category in this workspace.");
     return itemRepository.create({
       organizationId,
       createdByUserId: userId,
       description: description.trim(),
-      categoryId: category.id,
-      unitId: Number(unitId),
+      categoryId: await assertCategory(Number(categoryId), organizationId),
+      unitId: await assertUnit(Number(unitId)),
       baseRate: Number(baseRate),
       taxRate: Number(taxRate) || 0,
       notes,
@@ -33,13 +46,16 @@ export const itemService = {
     if (!item) throw new ApiError(404, "Item not found");
     return item;
   },
-  async update(id: number, userId: number, organizationId: number, body: Partial<ItemBody>) {
-    if (!(await itemRepository.findOwned(id, userId, organizationId)))
-      throw new ApiError(404, "Item not found");
+  // Catalog items belong to the workspace; any admin may manage them (routes are admin-only).
+  async update(id: number, organizationId: number, body: Partial<ItemBody>) {
+    const categoryId = optionalNumber(body.categoryId);
+    const unitId = optionalNumber(body.unitId);
+    if (categoryId !== undefined) await assertCategory(categoryId, organizationId);
+    if (unitId !== undefined) await assertUnit(unitId);
     const result = await itemRepository.update(id, organizationId, {
       description: body.description?.trim(),
-      categoryId: optionalNumber(body.categoryId),
-      unitId: optionalNumber(body.unitId),
+      categoryId,
+      unitId,
       baseRate: optionalNumber(body.baseRate),
       taxRate: optionalNumber(body.taxRate),
       notes: body.notes,
@@ -47,9 +63,7 @@ export const itemService = {
     if (!result.count) throw new ApiError(404, "Item not found");
     return this.get(id, organizationId);
   },
-  async delete(id: number, userId: number, organizationId: number) {
-    if (!(await itemRepository.findOwned(id, userId, organizationId)))
-      throw new ApiError(404, "Item not found");
+  async delete(id: number, organizationId: number) {
     const result = await itemRepository.delete(id, organizationId);
     if (!result.count) throw new ApiError(404, "Item not found");
   },

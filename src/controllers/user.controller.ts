@@ -4,6 +4,7 @@ import type { UploadedFields } from "../middleware/multer.middleware.js";
 import { ApiResponse } from "../utils/apiresponse.js";
 import { asyncHandler } from "../utils/asynchandler.js";
 import { getAuthUser } from "../utils/auth.js";
+import { isOrgAdmin } from "../middleware/auth.middleware.js";
 import { userService } from "../services/user.service.js";
 
 export const getCurrentUser = asyncHandler(async (req, res) => {
@@ -24,6 +25,7 @@ export const updateProfile = asyncHandler<ParamsDictionary, UpdateProfileBody>(
     await userService.updateProfile(
       authUser.id,
       authUser.organizationId,
+      isOrgAdmin(authUser),
       req.body,
       req.files as UploadedFields | undefined,
     );

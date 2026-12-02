@@ -27,9 +27,14 @@ export const categoryService = {
   },
   async update(id: number, organizationId: number, body: UpdateCategoryBody) {
     await this.get(id, organizationId);
+    const name = body.name?.trim();
+    const code = body.code?.trim().toUpperCase();
+    if (name === "" || code === "") throw new ApiError(400, "Category name and code cannot be blank.");
+    const duplicate = await categoryRepository.findDuplicate(organizationId, name ?? "", code ?? "", id);
+    if (duplicate) throw new ApiError(409, "Category already exists in this workspace.");
     const result = await categoryRepository.update(id, organizationId, {
-      name: body.name?.trim(),
-      code: body.code?.trim().toUpperCase(),
+      name,
+      code,
       description: body.description,
       isActive: body.isActive,
     });

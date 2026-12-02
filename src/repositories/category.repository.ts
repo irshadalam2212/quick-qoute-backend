@@ -1,9 +1,15 @@
 import prisma from "../lib/prisma.js";
 
 export const categoryRepository = {
-  findDuplicate(organizationId: number, name: string, code: string) {
+  findDuplicate(organizationId: number, name: string, code: string, excludeId?: number) {
+    const matches = [...(name ? [{ name }] : []), ...(code ? [{ code }] : [])];
+    if (matches.length === 0) return Promise.resolve(null);
     return prisma.category.findFirst({
-      where: { organizationId, OR: [{ name }, { code }] },
+      where: {
+        organizationId,
+        OR: matches,
+        ...(excludeId !== undefined && { id: { not: excludeId } }),
+      },
     });
   },
   create(input: {

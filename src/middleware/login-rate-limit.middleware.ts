@@ -1,4 +1,4 @@
-import type { RequestHandler } from "express";
+import type { Request, RequestHandler } from "express";
 import { createClient } from "redis";
 import { env } from "../config/env.js";
 import { ApiError } from "../utils/apierror.js";
@@ -20,7 +20,7 @@ const incrementLocalWindow = (key: string, windowMs: number): number => {
   if (!current || current.expiresAt <= now) {
     localWindows.set(key, { count: 1, expiresAt: now + windowMs });
 
-    // Bound memory use if a development server receives many distinct IPs.
+    // Bound memory use if the server receives many distinct keys.
     if (localWindows.size > 10_000) {
       for (const [entryKey, entry] of localWindows) {
         if (entry.expiresAt <= now) localWindows.delete(entryKey);
@@ -43,28 +43,27 @@ const warnRedisFallback = (error: unknown): void => {
   if (redisWarningLogged) return;
   redisWarningLogged = true;
   const message = error instanceof Error ? error.message : String(error);
-  console.warn(`Rate-limit Redis unavailable; using local development limits: ${message}`);
+  console.warn(
+    `Rate-limit Redis unavailable; falling back to per-process in-memory limits: ${message}`,
+  );
 };
 
-redis?.on("error", (error: Error) => {
-  if (env.NODE_ENV === "development") {
-    warnRedisFallback(error);
-  } else {
-    console.error("Rate-limit Redis error:", error.message);
-  }
-});
+redis?.on("error", (error: Error) => warnRedisFallback(error));
 
 const ensureRedisConnected = async () => {
   if (!redis) throw new Error("Rate-limit Redis is not configured");
   if (redis.isOpen) return;
-  connectPromise ??= redis.connect().then(() => undefined).finally(() => {
-    connectPromise = undefined;
-  });
+  connectPromise ??= redis
+    .connect()
+    .then(() => undefined)
+    .finally(() => {
+      connectPromise = undefined;
+    });
   await connectPromise;
 };
 
 // Increment and set the expiry atomically so concurrent requests and multiple
-// API instances share one fixed window per client IP.
+// API instances share one fixed window per client.
 const INCREMENT_WITH_EXPIRY = `
   local count = redis.call('INCR', KEYS[1])
   if count == 1 then
@@ -78,43 +77,58 @@ interface RateLimitOptions {
   windowMs: number;
   maxAttempts: number;
   limitMessage: string;
-  unavailableMessage: string;
+  /** Extra identity to throttle on besides the IP (e.g. the login email). */
+  keyFn?: (req: Request) => string | undefined;
 }
+
+const increment = async (key: string, windowMs: number): Promise<number> => {
+  if (redis) {
+    try {
+      await ensureRedisConnected();
+      const count = await redis.eval(INCREMENT_WITH_EXPIRY, {
+        keys: [`rate-limit:${key}`],
+        arguments: [String(windowMs)],
+      });
+      return Number(count);
+    } catch (error) {
+      // Redis outage must not take login/registration down with it; degrade to
+      // per-process limits instead of failing closed for everyone.
+      warnRedisFallback(error);
+    }
+  }
+  return incrementLocalWindow(key, windowMs);
+};
 
 const createRateLimit = ({
   name,
   windowMs,
   maxAttempts,
   limitMessage,
-  unavailableMessage,
+  keyFn,
 }: RateLimitOptions): RequestHandler => {
   return async (req, _res, next) => {
-    const clientKey = req.ip || req.socket.remoteAddress || "unknown";
     try {
-      if (!redis) throw new Error("Rate-limit Redis is not configured");
-      await ensureRedisConnected();
-      const count = await redis.eval(INCREMENT_WITH_EXPIRY, {
-        keys: [`rate-limit:${name}:${clientKey}`],
-        arguments: [String(windowMs)],
-      });
-      if (Number(count) > maxAttempts) {
-        throw new ApiError(429, limitMessage);
-      }
-      next();
-    } catch (error) {
-      if (error instanceof ApiError) return next(error);
-      if (env.NODE_ENV !== "development") {
-        return next(new ApiError(503, unavailableMessage));
-      }
+      const ip = req.ip || req.socket.remoteAddress || "unknown";
+      const keys = [`${name}:ip:${ip}`];
+      const extra = keyFn?.(req);
+      if (extra) keys.push(`${name}:id:${extra}`);
 
-      warnRedisFallback(error);
-      const count = incrementLocalWindow(`${name}:${clientKey}`, windowMs);
-      if (count > maxAttempts) {
+      const counts = await Promise.all(keys.map((key) => increment(key, windowMs)));
+      if (counts.some((count) => count > maxAttempts)) {
         return next(new ApiError(429, limitMessage));
       }
       next();
+    } catch (error) {
+      next(error);
     }
   };
+};
+
+const emailKey = (req: Request): string | undefined => {
+  const email = (req.body as { email?: unknown } | undefined)?.email;
+  return typeof email === "string" && email.trim()
+    ? email.trim().toLowerCase().slice(0, 191)
+    : undefined;
 };
 
 export const loginRateLimit = createRateLimit({
@@ -122,7 +136,7 @@ export const loginRateLimit = createRateLimit({
   windowMs: 15 * 60 * 1000,
   maxAttempts: 10,
   limitMessage: "Too many login attempts. Try again later.",
-  unavailableMessage: "Login is temporarily unavailable.",
+  keyFn: emailKey,
 });
 
 // Each registration can buffer two images, run bcrypt and upload to
@@ -132,7 +146,30 @@ export const registerRateLimit = createRateLimit({
   windowMs: 60 * 60 * 1000,
   maxAttempts: 5,
   limitMessage: "Too many registration attempts. Try again later.",
-  unavailableMessage: "Registration is temporarily unavailable.",
+});
+
+// Each guest login creates a throwaway account and workspace.
+export const guestRateLimit = createRateLimit({
+  name: "guest",
+  windowMs: 60 * 60 * 1000,
+  maxAttempts: 10,
+  limitMessage: "Too many demo sessions started. Try again later.",
+});
+
+export const refreshRateLimit = createRateLimit({
+  name: "refresh",
+  windowMs: 15 * 60 * 1000,
+  maxAttempts: 60,
+  limitMessage: "Too many token refresh attempts. Try again later.",
+});
+
+// Every call spends Gemini quota; throttle per signed-in user as well as per IP.
+export const aiRateLimit = createRateLimit({
+  name: "ai",
+  windowMs: 10 * 60 * 1000,
+  maxAttempts: 30,
+  limitMessage: "Too many AI requests. Please wait a few minutes.",
+  keyFn: (req) => (req.user ? String(req.user.id) : undefined),
 });
 
 export const closeLoginRateLimitRedis = async (): Promise<void> => {

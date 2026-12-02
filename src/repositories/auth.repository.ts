@@ -176,17 +176,58 @@ export const authRepository = {
     });
   },
 
-  rotateSession(id: number, refreshTokenHash: string, expiresAt: Date) {
-    return prisma.authSession.update({
-      where: { id },
+  /**
+   * Atomically swaps the refresh token hash only if it is still the one presented.
+   * Returns false when another request already rotated (or revoked) the session,
+   * so a replayed or concurrent refresh token cannot mint a second valid session.
+   */
+  async rotateSession(
+    id: number,
+    currentHash: string,
+    refreshTokenHash: string,
+    expiresAt: Date,
+  ): Promise<boolean> {
+    const result = await prisma.authSession.updateMany({
+      where: { id, refreshTokenHash: currentHash, revokedAt: null },
       data: { refreshTokenHash, expiresAt, lastUsedAt: new Date() },
+    });
+    return result.count === 1;
+  },
+
+  revokeSession(userId: number, refreshTokenHash: string) {
+    return prisma.authSession.updateMany({
+      where: { userId, refreshTokenHash, revokedAt: null },
+      data: { revokedAt: new Date() },
     });
   },
 
-  revokeSession(refreshTokenHash: string) {
-    return prisma.authSession.updateMany({
-      where: { refreshTokenHash, revokedAt: null },
-      data: { revokedAt: new Date() },
+  /** Drops this user's expired or revoked sessions so the table cannot grow unbounded. */
+  pruneSessions(userId: number) {
+    return prisma.authSession.deleteMany({
+      where: {
+        userId,
+        OR: [{ revokedAt: { not: null } }, { expiresAt: { lte: new Date() } }],
+      },
+    });
+  },
+
+  /** Removes throwaway demo workspaces (and their users) older than the cutoff. */
+  async deleteStaleGuests(olderThan: Date) {
+    await prisma.organization.deleteMany({
+      where: {
+        slug: { startsWith: "guest-demo-" },
+        createdAt: { lt: olderThan },
+        // Only workspaces owned solely by guest accounts; never a real customer's.
+        memberships: {
+          every: { user: { email: { endsWith: "@guest.quickquote.local" } } },
+        },
+      },
+    });
+    await prisma.user.deleteMany({
+      where: {
+        email: { endsWith: "@guest.quickquote.local" },
+        createdAt: { lt: olderThan },
+      },
     });
   },
 

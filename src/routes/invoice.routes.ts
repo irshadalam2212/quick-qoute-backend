@@ -7,13 +7,23 @@ import {
   getInvoiceById,
   updateInvoice,
 } from "../controllers/invoice.controller.js";
+import { validate } from "../middleware/validator.middleware.js";
+import {
+  idParam,
+  invoiceBodyAlias,
+  invoiceValidator,
+} from "../validators/index.js";
 
 const router = Router();
 
-router.route("/").post(verifyJWT, createInvoice);
-router.route("/").get(verifyJWT, getAllInvoices);
-router.route("/:invoiceId").get(verifyJWT, getInvoiceById);
-router.route("/:invoiceId").put(verifyJWT, updateInvoice);
-router.route("/:invoiceId").delete(verifyJWT, deleteInvoice);
+router.use(verifyJWT);
+
+router.route("/")
+  .post(invoiceBodyAlias, invoiceValidator(), validate, createInvoice)
+  .get(getAllInvoices);
+router.route("/:invoiceId")
+  .get(idParam("invoiceId"), validate, getInvoiceById)
+  .put(idParam("invoiceId"), invoiceBodyAlias, invoiceValidator(), validate, updateInvoice)
+  .delete(idParam("invoiceId"), validate, deleteInvoice);
 
 export default router;

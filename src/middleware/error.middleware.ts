@@ -16,10 +16,14 @@ const fromPrismaError = (
     case "P2003":
       return new ApiError(
         409,
-        "This record is referenced by other records and cannot be changed or deleted.",
+        "A related record does not exist, or this record is still in use by other records.",
       );
+    case "P2020":
+      return new ApiError(400, "A numeric value is out of the allowed range.");
     case "P2025":
       return new ApiError(404, "Record not found.");
+    case "P2034":
+      return new ApiError(409, "The request conflicted with another update. Please retry.");
     default:
       return null;
   }
@@ -42,20 +46,28 @@ const toApiError = (error: unknown): ApiError => {
     return new ApiError(400, "Received data is not valid.");
   }
 
+  // Only errors that opt in to being shown to clients (http-errors from body-parser
+  // etc. set `expose`) keep their status; upstream SDK errors must not leak through.
   const candidate = error as {
     status?: unknown;
     statusCode?: unknown;
     message?: unknown;
+    expose?: unknown;
   } | null;
   const status = candidate?.status ?? candidate?.statusCode;
-  if (typeof status === "number" && status >= 400 && status < 500) {
+  if (
+    candidate?.expose === true &&
+    typeof status === "number" &&
+    status >= 400 &&
+    status < 500
+  ) {
     const message = typeof candidate?.message === "string"
       ? candidate.message
       : "The request could not be processed.";
     return new ApiError(status, message);
   }
 
-  const message = env.NODE_ENV === "production"
+  const message = env.IS_PRODUCTION
     ? "Internal server error. Please try again later."
     : error instanceof Error && error.message
       ? error.message
@@ -66,7 +78,7 @@ export const notFoundHandler: RequestHandler = (req, _res, next) => {
   next(new ApiError(404, `Route not found: ${req.method} ${req.originalUrl}`));
 };
 
-export const errorHandler: ErrorRequestHandler = (error, _req, res, next) => {
+export const errorHandler: ErrorRequestHandler = (error, req, res, next) => {
   if (res.headersSent) {
     return next(error);
   }
@@ -74,7 +86,7 @@ export const errorHandler: ErrorRequestHandler = (error, _req, res, next) => {
   const apiError = toApiError(error);
 
   if (apiError.code >= 500) {
-    console.error(error);
+    console.error(`${req.method} ${req.originalUrl} failed:`, error);
   }
 
   res.status(apiError.code).json({
@@ -83,7 +95,7 @@ export const errorHandler: ErrorRequestHandler = (error, _req, res, next) => {
     message: apiError.message,
     success: false,
     errors: apiError.errors,
-    ...(env.NODE_ENV !== "production" &&
+    ...(!env.IS_PRODUCTION &&
       error instanceof Error && { stack: error.stack }),
   });
 };

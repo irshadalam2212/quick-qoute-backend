@@ -1,6 +1,9 @@
 import express, { type Express } from "express";
 import cors from "cors";
 import cookieParser from "cookie-parser";
+import helmet from "helmet";
+
+import { env } from "./config/env.js";
 
 import healthCheckRouter from "./routes/healthcheck.routes.js";
 import authRouter from "./routes/auth.routes.js";
@@ -20,28 +23,34 @@ import {
 
 const app: Express = express();
 
-// Apply CORS first so clients can read errors from request middleware.
-const allowedOrigins = [
-  "http://localhost:4000",
-  "https://quickqoute.netlify.app",
-];
+app.disable("x-powered-by");
+// Behind a reverse proxy, trust its forwarded IP so per-IP rate limits see real clients.
+if (env.TRUST_PROXY > 0) app.set("trust proxy", env.TRUST_PROXY);
 
+// The API is consumed cross-origin by the SPA, so resources must be readable cross-origin.
+app.use(helmet({ crossOriginResourcePolicy: { policy: "cross-origin" } }));
+
+// Apply CORS first so clients can read errors from request middleware.
 app.use(
   cors({
-    origin: allowedOrigins,
+    origin: env.CORS_ORIGINS,
     methods: ["GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS"],
     allowedHeaders: ["Content-Type", "Authorization"],
     credentials: true,
   }),
 );
 
-// Shared request middleware
-app.use(express.json({ limit: "16kb" }));
+// Quotations/invoices carry long line-item descriptions, so JSON needs more room than 16 KB.
+app.use(express.json({ limit: "1mb" }));
 app.use(express.urlencoded({ extended: true, limit: "16kb" }));
-app.use(express.static("public"));
 app.use(cookieParser());
+// Express 5 leaves req.body undefined when no body is sent; give handlers a safe default.
+app.use((req, _res, next) => {
+  req.body ??= {};
+  next();
+});
 
-// Public routes
+// Public routes (categories and the rest of the API below require a JWT)
 app.use("/api/v1/healthcheck", healthCheckRouter);
 app.use("/api/v1/uom", unitRouter);
 app.use("/api/v1/categories", categoryRouter);

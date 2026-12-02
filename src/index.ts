@@ -12,16 +12,38 @@ const server = app.listen(PORT, () => {
   console.log(`🚀 Server running at http://localhost:${PORT}`);
 });
 
-const shutdown = async (): Promise<void> => {
+let shuttingDown = false;
+
+const shutdown = async (exitCode = 0): Promise<void> => {
+  if (shuttingDown) return;
+  shuttingDown = true;
   console.log("Shutting down...");
 
-  await prisma.$disconnect();
-  await closeLoginRateLimitRedis();
+  // Never hang forever on stuck connections.
+  const forceExit = setTimeout(() => process.exit(1), 10_000);
+  forceExit.unref();
 
-  server.close(() => {
-    process.exit(0);
-  });
+  try {
+    // Stop accepting requests and let in-flight ones finish before touching the DB.
+    await new Promise<void>((resolve) => {
+      server.close(() => resolve());
+      server.closeIdleConnections();
+    });
+    await prisma.$disconnect();
+    await closeLoginRateLimitRedis();
+  } catch (error) {
+    console.error("Error during shutdown:", error);
+    exitCode = 1;
+  }
+  process.exit(exitCode);
 };
 
-process.on("SIGINT", shutdown);
-process.on("SIGTERM", shutdown);
+process.on("SIGINT", () => void shutdown());
+process.on("SIGTERM", () => void shutdown());
+process.on("unhandledRejection", (reason) => {
+  console.error("Unhandled promise rejection:", reason);
+});
+process.on("uncaughtException", (error) => {
+  console.error("Uncaught exception:", error);
+  void shutdown(1);
+});

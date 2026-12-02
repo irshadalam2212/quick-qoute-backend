@@ -1,5 +1,6 @@
 import { Prisma } from "@prisma/client";
 import prisma from "../lib/prisma.js";
+import { ApiError } from "../utils/apierror.js";
 
 export const invoiceInclude = {
   items: { orderBy: { sortOrder: "asc" as const } },
@@ -93,21 +94,41 @@ export const invoiceRepository = {
   findOwned(id: number, organizationId: number) {
     return prisma.invoice.findFirst({ where: { id, organizationId } });
   },
+  findNumbers(organizationId: number, prefix: string) {
+    return prisma.invoice.findMany({
+      where: { organizationId, invoiceNo: { startsWith: prefix } },
+      select: { invoiceNo: true },
+    });
+  },
   async update(
     id: number,
     organizationId: number,
     data: Prisma.InvoiceUncheckedUpdateInput,
     items: Omit<Prisma.InvoiceItemCreateManyInput, "invoiceId">[],
+    newTotal: number,
   ) {
     return prisma.$transaction(async (tx) => {
-      const found = await tx.invoice.findFirst({ where: { id, organizationId } });
-      if (!found) return null;
+      // Write first so concurrent edits and payments queue on the invoice row lock.
+      const touched = await tx.invoice.updateMany({
+        where: { id, organizationId },
+        data: { updatedAt: new Date() },
+      });
+      if (touched.count === 0) return null;
+      const paid = await tx.paymentRecord.aggregate({
+        where: { invoiceId: id },
+        _sum: { amount: true },
+      });
+      if (Number(paid._sum.amount ?? 0) > newTotal + 0.005)
+        throw new ApiError(409, "Invoice total cannot be lower than the payments already recorded.");
       await tx.invoice.update({ where: { id }, data });
       await tx.invoiceItem.deleteMany({ where: { invoiceId: id } });
       await tx.invoiceItem.createMany({ data: items.map((item) => ({ ...item, invoiceId: id })) });
       const updated = await tx.invoice.findFirst({ where: { id, organizationId }, include: invoiceInclude });
       return updated ? toApiInvoice(updated) : null;
     });
+  },
+  countPayments(id: number) {
+    return prisma.paymentRecord.count({ where: { invoiceId: id } });
   },
   delete(id: number, organizationId: number) {
     return prisma.invoice.deleteMany({ where: { id, organizationId } });

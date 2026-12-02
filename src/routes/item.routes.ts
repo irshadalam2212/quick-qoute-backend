@@ -1,19 +1,25 @@
 import { Router } from "express";
 import { requireAdmin, verifyJWT } from "../middleware/auth.middleware.js";
 import {
-    createItems,
-    getAllItems,
-    getItemById,
-    updateItem,
-    deleteItem
+  createItems,
+  getAllItems,
+  getItemById,
+  updateItem,
+  deleteItem,
 } from "../controllers/item.controller.js";
+import { validate } from "../middleware/validator.middleware.js";
+import { idParam, itemValidator } from "../validators/index.js";
 
 const router = Router();
 
-router.route("/").post(verifyJWT, requireAdmin, createItems);
-router.route("/").get(verifyJWT, getAllItems);
-router.route("/:itemId").get(verifyJWT, getItemById);
-router.route("/:itemId").put(verifyJWT, requireAdmin, updateItem);
-router.route("/:itemId").delete(verifyJWT, requireAdmin, deleteItem);
+router.use(verifyJWT);
+
+router.route("/")
+  .post(requireAdmin, itemValidator(false), validate, createItems)
+  .get(getAllItems);
+router.route("/:itemId")
+  .get(idParam("itemId"), validate, getItemById)
+  .put(requireAdmin, idParam("itemId"), itemValidator(true), validate, updateItem)
+  .delete(requireAdmin, idParam("itemId"), validate, deleteItem);
 
 export default router;

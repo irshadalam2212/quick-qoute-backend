@@ -1,34 +1,108 @@
-import type { Prisma } from "@prisma/client";
+import { Prisma } from "@prisma/client";
 import type { InvoiceBody } from "../types/api.js";
 import { ApiError } from "../utils/apierror.js";
-import { toInvoiceItemCreate } from "../utils/lineitems.js";
+import { prepareLineItems } from "../utils/lineitems.js";
+import { computeTotals } from "../utils/money.js";
 import { invoiceRepository } from "../repositories/invoice.repository.js";
-const prefix=(id:number)=>`INV-${id}-`;
-export const invoiceService={
- async create(userId:number,organizationId:number,body:InvoiceBody | undefined){
-  const lineItems = body?.items ?? body?.invoice;
-  if(!body||!body.clientName||!body.address||!Array.isArray(lineItems)||!lineItems.length)throw new ApiError(400,"Customer, address and invoice items are required.");
-  const quotationId=body.quotationId?Number(body.quotationId):undefined;
-  const q=quotationId?await invoiceRepository.findQuotation(quotationId,organizationId):null;
-  if(quotationId&&!q)throw new ApiError(404,"Quotation not found.");
-  const number=Date.now();
-  const data:Prisma.InvoiceCreateInput={organization:{connect:{id:organizationId}},createdBy:{connect:{id:userId}},invoiceNo:`${prefix(organizationId)}${number}`,quotation:q?{connect:{id:q.id}}:undefined,
-   issueDate:new Date(),customerNameSnapshot:q?.customerNameSnapshot||body.clientName,customerEmailSnapshot:q?.customerEmailSnapshot,customerPhoneSnapshot:q?.customerPhoneSnapshot,
-   billingAddressSnapshot:q?.billingAddressSnapshot||body.address,projectNameSnapshot:q?.projectNameSnapshot,siteAddressSnapshot:q?.siteAddressSnapshot||body.address,notes:q?.notes,termsSnapshot:q?.termsSnapshot,
-   subtotal:Number(body.subtotal)||0,taxRate:Number(body.taxRate)||0,discountAmount:Number(body.discount)||0,taxAmount:Number(body.taxAmount)||0,total:Number(body.grandTotal)||0,
-   items:{create:lineItems.map(toInvoiceItemCreate)}};
-  return invoiceRepository.create(data);
- },
- list(organizationId:number){return invoiceRepository.findAll(organizationId);},
- async get(id:number,organizationId:number){const row=await invoiceRepository.findById(id,organizationId);if(!row)throw new ApiError(404,"Invoice not found");return row;},
- async update(id:number,organizationId:number,body:InvoiceBody | undefined){
-  const lineItems = body?.items ?? body?.invoice;
-  if(!body||!Array.isArray(lineItems)||!lineItems.length)throw new ApiError(400,"At least one invoice item is required. Send line items in 'items'.");
-  if(!(await invoiceRepository.findOwned(id,organizationId)))throw new ApiError(404,"Invoice not found.");
-  const q=body.quotationId?await invoiceRepository.findQuotation(Number(body.quotationId),organizationId):null;
-  if(body.quotationId&&!q)throw new ApiError(404,"Quotation not found.");
-  const row=await invoiceRepository.update(id,organizationId,{customerNameSnapshot:body.clientName,billingAddressSnapshot:body.address,quotationId:q?.id??null,subtotal:Number(body.subtotal)||0,taxRate:Number(body.taxRate)||0,discountAmount:Number(body.discount)||0,taxAmount:Number(body.taxAmount)||0,total:Number(body.grandTotal)||0},lineItems.map((x,i)=>({...toInvoiceItemCreate(x,i),unitId:Number(x.unitId)})));
-  if(!row)throw new ApiError(404,"Invoice not found.");return row;
- },
- async delete(id:number,organizationId:number){if(!(await invoiceRepository.findOwned(id,organizationId)))throw new ApiError(404,"Invoice not found.");await invoiceRepository.delete(id,organizationId);}
+
+const isUniqueViolation = (error: unknown) =>
+  error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002";
+
+export const invoiceService = {
+  async create(userId: number, organizationId: number, body: InvoiceBody) {
+    const lineItems = body.items ?? body.invoice ?? [];
+    const quotationId = body.quotationId ? Number(body.quotationId) : undefined;
+    const quotation = quotationId
+      ? await invoiceRepository.findQuotation(quotationId, organizationId)
+      : null;
+    if (quotationId && !quotation) throw new ApiError(404, "Quotation not found.");
+
+    const lines = await prepareLineItems(lineItems);
+    const totals = computeTotals(lines, body);
+    // Sequential per organisation and year (GST invoices need a consecutive series).
+    const prefix = `INV-${new Date().getFullYear()}-`;
+
+    for (let attempt = 0; ; attempt++) {
+      const numbers = await invoiceRepository.findNumbers(organizationId, prefix);
+      const serial =
+        numbers.reduce(
+          (max, row) => Math.max(max, Number(row.invoiceNo.match(/-(\d+)$/)?.[1] || 0)),
+          0,
+        ) + 1;
+
+      const data: Prisma.InvoiceCreateInput = {
+        organization: { connect: { id: organizationId } },
+        createdBy: { connect: { id: userId } },
+        invoiceNo: `${prefix}${String(serial).padStart(4, "0")}`,
+        quotation: quotation ? { connect: { id: quotation.id } } : undefined,
+        issueDate: new Date(),
+        customerNameSnapshot: quotation?.customerNameSnapshot || body.clientName,
+        customerEmailSnapshot: quotation?.customerEmailSnapshot,
+        customerPhoneSnapshot: quotation?.customerPhoneSnapshot,
+        billingAddressSnapshot: quotation?.billingAddressSnapshot || body.address,
+        projectNameSnapshot: quotation?.projectNameSnapshot,
+        siteAddressSnapshot: quotation?.siteAddressSnapshot || body.address,
+        notes: quotation?.notes,
+        termsSnapshot: quotation?.termsSnapshot,
+        ...totals,
+        items: { createMany: { data: lines } },
+      };
+      try {
+        return await invoiceRepository.create(data);
+      } catch (error) {
+        if (!isUniqueViolation(error) || attempt >= 8) throw error;
+      }
+    }
+  },
+
+  list(organizationId: number) {
+    return invoiceRepository.findAll(organizationId);
+  },
+
+  async get(id: number, organizationId: number) {
+    const row = await invoiceRepository.findById(id, organizationId);
+    if (!row) throw new ApiError(404, "Invoice not found");
+    return row;
+  },
+
+  async update(id: number, organizationId: number, body: InvoiceBody) {
+    const lineItems = body.items ?? body.invoice ?? [];
+    if (!(await invoiceRepository.findOwned(id, organizationId)))
+      throw new ApiError(404, "Invoice not found.");
+
+    // Only touch the quotation link when the client sent one; omitting it keeps the link.
+    let quotationId: number | undefined;
+    if (body.quotationId) {
+      const quotation = await invoiceRepository.findQuotation(Number(body.quotationId), organizationId);
+      if (!quotation) throw new ApiError(404, "Quotation not found.");
+      quotationId = quotation.id;
+    }
+
+    const lines = await prepareLineItems(lineItems);
+    const totals = computeTotals(lines, body);
+    const row = await invoiceRepository.update(
+      id,
+      organizationId,
+      {
+        customerNameSnapshot: body.clientName,
+        billingAddressSnapshot: body.address,
+        // The API reads the site address first, so edits must update it too.
+        siteAddressSnapshot: body.address,
+        quotationId,
+        ...totals,
+      },
+      lines,
+      totals.total,
+    );
+    if (!row) throw new ApiError(404, "Invoice not found.");
+    return row;
+  },
+
+  async delete(id: number, organizationId: number) {
+    if (!(await invoiceRepository.findOwned(id, organizationId)))
+      throw new ApiError(404, "Invoice not found.");
+    if ((await invoiceRepository.countPayments(id)) > 0)
+      throw new ApiError(409, "Invoice has recorded payments. Delete the payments first.");
+    await invoiceRepository.delete(id, organizationId);
+  },
 };

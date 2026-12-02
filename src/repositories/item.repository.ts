@@ -53,14 +53,9 @@ export const itemRepository = {
   },
   async findById(id: number, organizationId: number) {
     const item = await prisma.catalogItem.findFirst({
-      where: { id, organizationId },
+      where: { id, organizationId, isActive: true },
     });
     return item ? toApiItem(item) : null;
-  },
-  findOwned(id: number, createdByUserId: number, organizationId: number) {
-    return prisma.catalogItem.findFirst({
-      where: { id, createdByUserId, organizationId },
-    });
   },
   update(id: number, organizationId: number, data: {
     description?: string;

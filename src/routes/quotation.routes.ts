@@ -1,19 +1,25 @@
-import { Router } from "express"
-import { verifyJWT } from "../middleware/auth.middleware.js"
+import { Router } from "express";
+import { verifyJWT } from "../middleware/auth.middleware.js";
 import {
-    createQuotation,
-    getAllQuotation,
-    getQuotationById,
-    updateQuotation,
-    deleteQuotation
-} from "../controllers/quotation.controller.js"
+  createQuotation,
+  getAllQuotation,
+  getQuotationById,
+  updateQuotation,
+  deleteQuotation,
+} from "../controllers/quotation.controller.js";
+import { validate } from "../middleware/validator.middleware.js";
+import { idParam, quotationValidator } from "../validators/index.js";
 
-const router = Router()
+const router = Router();
 
-router.route("/").post(verifyJWT, createQuotation)
-router.route("/").get(verifyJWT, getAllQuotation)
-router.route("/:quotationId").get(verifyJWT, getQuotationById)
-router.route("/:quotationId").put(verifyJWT, updateQuotation)
-router.route("/:quotationId").delete(verifyJWT, deleteQuotation)
+router.use(verifyJWT);
 
-export default router
+router.route("/")
+  .post(quotationValidator(), validate, createQuotation)
+  .get(getAllQuotation);
+router.route("/:quotationId")
+  .get(idParam("quotationId"), validate, getQuotationById)
+  .put(idParam("quotationId"), quotationValidator(), validate, updateQuotation)
+  .delete(idParam("quotationId"), validate, deleteQuotation);
+
+export default router;
