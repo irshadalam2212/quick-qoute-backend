@@ -1,8 +1,9 @@
 import { Prisma } from "@prisma/client";
 import type { InvoiceBody } from "../types/api.js";
 import { ApiError } from "../utils/apierror.js";
-import { prepareLineItems } from "../utils/lineitems.js";
+import { prepareLineItems, toInvoiceRows } from "../utils/lineitems.js";
 import { computeTotals } from "../utils/money.js";
+import { resolveParties } from "../utils/parties.js";
 import { invoiceRepository } from "../repositories/invoice.repository.js";
 
 const isUniqueViolation = (error: unknown) =>
@@ -17,6 +18,11 @@ export const invoiceService = {
       : null;
     if (quotationId && !quotation) throw new ApiError(404, "Quotation not found.");
 
+    // An invoice raised from a quotation inherits that quotation's customer and site.
+    const { customer, project } = await resolveParties(organizationId, {
+      customerId: body.customerId ?? quotation?.customerId,
+      projectId: body.projectId ?? quotation?.projectId,
+    });
     const lines = await prepareLineItems(lineItems);
     const totals = computeTotals(lines, body);
     // Sequential per organisation and year (GST invoices need a consecutive series).
@@ -35,17 +41,22 @@ export const invoiceService = {
         createdBy: { connect: { id: userId } },
         invoiceNo: `${prefix}${String(serial).padStart(4, "0")}`,
         quotation: quotation ? { connect: { id: quotation.id } } : undefined,
+        customer: customer ? { connect: { id: customer.id } } : undefined,
+        project: project ? { connect: { id: project.id } } : undefined,
         issueDate: new Date(),
-        customerNameSnapshot: quotation?.customerNameSnapshot || body.clientName,
-        customerEmailSnapshot: quotation?.customerEmailSnapshot,
-        customerPhoneSnapshot: quotation?.customerPhoneSnapshot,
-        billingAddressSnapshot: quotation?.billingAddressSnapshot || body.address,
-        projectNameSnapshot: quotation?.projectNameSnapshot,
-        siteAddressSnapshot: quotation?.siteAddressSnapshot || body.address,
+        customerNameSnapshot:
+          quotation?.customerNameSnapshot || customer?.name || body.clientName || "",
+        customerEmailSnapshot: quotation?.customerEmailSnapshot ?? customer?.email,
+        customerPhoneSnapshot: quotation?.customerPhoneSnapshot ?? customer?.phone,
+        billingAddressSnapshot:
+          quotation?.billingAddressSnapshot || customer?.billingAddress || body.address,
+        projectNameSnapshot: quotation?.projectNameSnapshot ?? project?.name,
+        siteAddressSnapshot:
+          quotation?.siteAddressSnapshot || body.address || project?.siteAddress,
         notes: quotation?.notes,
         termsSnapshot: quotation?.termsSnapshot,
         ...totals,
-        items: { createMany: { data: lines } },
+        items: { createMany: { data: toInvoiceRows(lines) } },
       };
       try {
         return await invoiceRepository.create(data);
@@ -78,20 +89,28 @@ export const invoiceService = {
       quotationId = quotation.id;
     }
 
+    const { customer, project, customerId, projectId } = await resolveParties(organizationId, body);
     const lines = await prepareLineItems(lineItems);
     const totals = computeTotals(lines, body);
     const row = await invoiceRepository.update(
       id,
       organizationId,
       {
-        customerNameSnapshot: body.clientName,
-        billingAddressSnapshot: body.address,
+        customerId,
+        projectId,
+        customerNameSnapshot: customer?.name ?? body.clientName,
+        ...(customer && {
+          customerEmailSnapshot: customer.email,
+          customerPhoneSnapshot: customer.phone,
+        }),
+        billingAddressSnapshot: body.address ?? customer?.billingAddress,
+        projectNameSnapshot: project?.name,
         // The API reads the site address first, so edits must update it too.
-        siteAddressSnapshot: body.address,
+        siteAddressSnapshot: body.address ?? project?.siteAddress,
         quotationId,
         ...totals,
       },
-      lines,
+      toInvoiceRows(lines),
       totals.total,
     );
     if (!row) throw new ApiError(404, "Invoice not found.");

@@ -3,6 +3,7 @@ import type { QuotationBody } from "../types/api.js";
 import { ApiError } from "../utils/apierror.js";
 import { prepareLineItems } from "../utils/lineitems.js";
 import { computeTotals } from "../utils/money.js";
+import { resolveParties } from "../utils/parties.js";
 import { quotationRepository } from "../repositories/quotation.repository.js";
 
 const initials = (name: string) =>
@@ -20,9 +21,11 @@ const isUniqueViolation = (error: unknown) =>
 
 export const quotationService = {
   async create(userId: number, organizationId: number, body: QuotationBody) {
+    const { customer, project } = await resolveParties(organizationId, body);
     const lines = await prepareLineItems(body.quotation);
     const totals = computeTotals(lines, body);
-    const prefix = `${initials(body.clientName ?? "")}-${new Date().getFullYear()}-`;
+    const clientName = customer?.name ?? body.clientName ?? "";
+    const prefix = `${initials(clientName)}-${new Date().getFullYear()}-`;
 
     for (let attempt = 0; ; attempt++) {
       const numbers = await quotationRepository.findNumbers(organizationId, prefix);
@@ -36,10 +39,15 @@ export const quotationService = {
       const data: Prisma.QuotationCreateInput = {
         organization: { connect: { id: organizationId } },
         createdBy: { connect: { id: userId } },
+        customer: customer ? { connect: { id: customer.id } } : undefined,
+        project: project ? { connect: { id: project.id } } : undefined,
         quotationNo,
-        customerNameSnapshot: body.clientName ?? "",
-        projectNameSnapshot: body.projectName,
-        siteAddressSnapshot: body.address,
+        customerNameSnapshot: clientName,
+        customerEmailSnapshot: customer?.email,
+        customerPhoneSnapshot: customer?.phone,
+        billingAddressSnapshot: customer?.billingAddress,
+        projectNameSnapshot: project?.name ?? body.projectName,
+        siteAddressSnapshot: body.address || project?.siteAddress || customer?.billingAddress,
         notes: body.instructions,
         issueDate: body.date ? new Date(body.date) : new Date(),
         status: body.status || "DRAFT",
@@ -68,6 +76,7 @@ export const quotationService = {
   },
 
   async update(id: number, organizationId: number, actorUserId: number, body: QuotationBody) {
+    const { customer, project, customerId, projectId } = await resolveParties(organizationId, body);
     const lines = await prepareLineItems(body.quotation);
     const totals = computeTotals(lines, body);
     let row;
@@ -78,9 +87,16 @@ export const quotationService = {
         actorUserId,
         {
           quotationNo: body.quotationNo,
-          customerNameSnapshot: body.clientName,
-          projectNameSnapshot: body.projectName,
-          siteAddressSnapshot: body.address,
+          customerId,
+          projectId,
+          customerNameSnapshot: customer?.name ?? body.clientName,
+          ...(customer && {
+            customerEmailSnapshot: customer.email,
+            customerPhoneSnapshot: customer.phone,
+            billingAddressSnapshot: customer.billingAddress,
+          }),
+          projectNameSnapshot: project?.name ?? body.projectName,
+          siteAddressSnapshot: body.address || project?.siteAddress,
           notes: body.instructions,
           issueDate: body.date ? new Date(body.date) : undefined,
           status: body.status,

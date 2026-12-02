@@ -1,5 +1,5 @@
 import { Router } from "express";
-import { verifyJWT } from "../middleware/auth.middleware.js";
+import { requirePermission, verifyJWT } from "../middleware/auth.middleware.js";
 import {
   createQuotation,
   getAllQuotation,
@@ -15,11 +15,11 @@ const router = Router();
 router.use(verifyJWT);
 
 router.route("/")
-  .post(quotationValidator(), validate, createQuotation)
+  .post(requirePermission("quotation:write"), quotationValidator(), validate, createQuotation)
   .get(getAllQuotation);
 router.route("/:quotationId")
   .get(idParam("quotationId"), validate, getQuotationById)
-  .put(idParam("quotationId"), quotationValidator(), validate, updateQuotation)
-  .delete(idParam("quotationId"), validate, deleteQuotation);
+  .put(requirePermission("quotation:write"), idParam("quotationId"), quotationValidator(), validate, updateQuotation)
+  .delete(requirePermission("quotation:write"), idParam("quotationId"), validate, deleteQuotation);
 
 export default router;

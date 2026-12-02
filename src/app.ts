@@ -14,6 +14,8 @@ import invoiceRouter from "./routes/invoice.routes.js";
 import dashboardRouter from "./routes/dashboard.routes.js";
 import unitRouter from "./routes/unit.routes.js";
 import aiRouter from "./routes/ai.routes.js";
+import memberRouter from "./routes/member.routes.js";
+import { customerRouter, projectRouter } from "./routes/party.routes.js";
 import categoryRouter from "./routes/category.routes.js";
 import paymentRouter from "./routes/payment.routes.js";
 import {
@@ -62,6 +64,9 @@ app.use("/api/v1/items", itemRouter);
 app.use("/api/v1/quotations", quotationRouter);
 app.use("/api/v1/invoices", invoiceRouter);
 app.use("/api/v1/payments", paymentRouter);
+app.use("/api/v1/members", memberRouter);
+app.use("/api/v1/customers", customerRouter);
+app.use("/api/v1/projects", projectRouter);
 app.use("/api/v1", dashboardRouter);
 
 // AI routes

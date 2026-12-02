@@ -15,7 +15,10 @@
     "seed": "tsx prisma/category.ts",
     "format": "prettier --write .",
     "postinstall": "prisma generate",
-    "migrate": "prisma migrate deploy"
+    "migrate": "prisma migrate deploy",
+    "test": "npm run test:unit",
+    "test:unit": "node --import tsx --test \"tests/unit/*.test.ts\"",
+    "test:integration": "node --import tsx --test --test-concurrency=1 \"tests/integration/*.test.ts\""
   },
   "keywords": [],
   "author": "",

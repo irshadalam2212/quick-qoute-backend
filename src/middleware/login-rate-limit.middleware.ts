@@ -81,8 +81,13 @@ interface RateLimitOptions {
   keyFn?: (req: Request) => string | undefined;
 }
 
+// After a failed attempt, skip Redis briefly so an outage does not add a connect
+// timeout to every request.
+const REDIS_RETRY_MS = 30_000;
+let redisRetryAt = 0;
+
 const increment = async (key: string, windowMs: number): Promise<number> => {
-  if (redis) {
+  if (redis && Date.now() >= redisRetryAt) {
     try {
       await ensureRedisConnected();
       const count = await redis.eval(INCREMENT_WITH_EXPIRY, {
@@ -94,6 +99,7 @@ const increment = async (key: string, windowMs: number): Promise<number> => {
       // Redis outage must not take login/registration down with it; degrade to
       // per-process limits instead of failing closed for everyone.
       warnRedisFallback(error);
+      redisRetryAt = Date.now() + REDIS_RETRY_MS;
     }
   }
   return incrementLocalWindow(key, windowMs);
@@ -154,6 +160,14 @@ export const guestRateLimit = createRateLimit({
   windowMs: 60 * 60 * 1000,
   maxAttempts: 10,
   limitMessage: "Too many demo sessions started. Try again later.",
+});
+
+// Invitation links are bearer secrets; slow down guessing and account-creation abuse.
+export const inviteRateLimit = createRateLimit({
+  name: "invite",
+  windowMs: 60 * 60 * 1000,
+  maxAttempts: 30,
+  limitMessage: "Too many invitation attempts. Try again later.",
 });
 
 export const refreshRateLimit = createRateLimit({

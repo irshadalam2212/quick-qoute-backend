@@ -13,6 +13,8 @@ const numberValue = (value: Prisma.Decimal | number | null | undefined) =>
 const toApiQuotation = (quote: Prisma.QuotationGetPayload<{ include: typeof quotationInclude }>) => ({
   id: quote.id,
   organizationId: quote.organizationId,
+  customerId: quote.customerId,
+  projectId: quote.projectId,
   quotationNo: quote.quotationNo,
   date: quote.issueDate,
   clientName: quote.customerNameSnapshot,
@@ -24,6 +26,7 @@ const toApiQuotation = (quote: Prisma.QuotationGetPayload<{ include: typeof quot
   items: quote.items.map((item) => ({
     id: item.id,
     description: item.description,
+    pricingMode: item.pricingMode,
     unitId: item.unitId ?? 0,
     unitName: item.unitNameSnapshot,
     quantity: numberValue(item.quantity),

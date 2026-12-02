@@ -5,9 +5,11 @@ export type Numeric = number | string;
 
 export interface LineItemInput {
   description: string;
+  /** Defaults to QUANTITY_RATE. LUMP_SUM lines are a single amount in `price`. */
+  pricingMode?: "LUMP_SUM" | "QUANTITY_RATE";
   unitName?: string;
-  unitId: Numeric;
-  quantity: Numeric;
+  unitId?: Numeric | null;
+  quantity?: Numeric;
   price: Numeric;
   taxRate?: Numeric;
   total: Numeric;
@@ -73,6 +75,8 @@ export interface ItemBody {
 }
 
 export interface QuotationBody {
+  customerId?: Numeric | null;
+  projectId?: Numeric | null;
   quotationNo?: string;
   date?: string;
   clientName?: string;
@@ -89,8 +93,10 @@ export interface QuotationBody {
 }
 
 export interface InvoiceBody {
-  clientName: string;
-  address: string;
+  customerId?: Numeric | null;
+  projectId?: Numeric | null;
+  clientName?: string;
+  address?: string;
   items?: LineItemInput[];
   /** Legacy invoice form key accepted for compatibility with existing clients. */
   invoice?: LineItemInput[];

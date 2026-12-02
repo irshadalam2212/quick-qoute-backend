@@ -5,10 +5,13 @@ on:
     branches:
       - main
       - develop
+      - development
 
   pull_request:
     branches:
       - main
+      - develop
+      - development
 
 jobs:
   build:
@@ -34,8 +37,58 @@ jobs:
         run: npx prisma validate
         env:
           DATABASE_URL: mysql://ci_user:ci_password@localhost:3306/ci_database
+
       - name: Type check
         run: npm run typecheck
 
+      - name: Unit tests
+        run: npm run test:unit
+
       - name: Build
         run: npm run build
+
+  integration:
+    runs-on: ubuntu-latest
+    needs: build
+
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ROOT_PASSWORD: ci_password
+          MYSQL_DATABASE: ci_database
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -pci_password"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=10
+
+    env:
+      DATABASE_URL: mysql://root:ci_password@127.0.0.1:3306/ci_database
+      NODE_ENV: test
+      ACCESS_TOKEN_SECRET: ci-access-secret-not-for-production
+      REFRESH_TOKEN_SECRET: ci-refresh-secret-not-for-production
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Apply migrations
+        run: npx prisma migrate deploy
+
+      - name: Seed units and categories
+        run: npm run seed
+
+      - name: Integration tests
+        run: npm run test:integration

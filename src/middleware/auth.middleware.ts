@@ -4,19 +4,18 @@ import { isTokenError, verifyAccessToken } from "../utils/jwt.js";
 import { authRepository } from "../repositories/auth.repository.js";
 import { getAuthUser } from "../utils/auth.js";
 import type { SafeUser } from "../types/user.js";
+import { can, type Permission } from "../utils/permissions.js";
 
-export const isOrgAdmin = (user: SafeUser): boolean =>
-  user.membershipRole === "OWNER" ||
-  user.membershipRole === "ADMIN" ||
-  user.platformRole === "SUPPORT_ADMIN";
+export const isOrgAdmin = (user: SafeUser): boolean => can(user, "members:manage");
 
-export const requireAdmin = asyncHandler(async (req, _res, next) => {
-  if (!isOrgAdmin(getAuthUser(req))) {
-    throw new ApiError(403, "You do not have permission to perform this action.");
-  }
-
-  next();
-});
+/** Rejects the request unless the signed-in member's role grants `permission`. */
+export const requirePermission = (permission: Permission) =>
+  asyncHandler(async (req, _res, next) => {
+    if (!can(getAuthUser(req), permission)) {
+      throw new ApiError(403, "You do not have permission to perform this action.");
+    }
+    next();
+  });
 
 /** Authorization header wins over the cookie so a stale cookie cannot break a valid bearer token. */
 const readToken = (req: {

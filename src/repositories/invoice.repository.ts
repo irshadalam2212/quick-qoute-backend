@@ -34,6 +34,8 @@ const toApiInvoice = (invoice: InvoiceWithDetails) => {
       invoiceId: item.invoiceId,
       catalogItemId: item.catalogItemId,
       unitId: item.unitId,
+      // Invoice lines have no stored mode; a line without a unit is a lump-sum amount.
+      pricingMode: item.unitId == null ? "LUMP_SUM" : "QUANTITY_RATE",
       unitName: item.unitNameSnapshot,
       description: item.description,
       quantity: amount(item.quantity),
@@ -65,6 +67,8 @@ export const invoiceRepository = {
       where: { id, organizationId },
       select: {
         id: true,
+        customerId: true,
+        projectId: true,
         customerNameSnapshot: true,
         customerEmailSnapshot: true,
         customerPhoneSnapshot: true,

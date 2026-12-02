@@ -1,0 +1,505 @@
+// Integration tests: boots the real Express app in-process against DATABASE_URL.
+// They create throwaway accounts (qqtest-*@example.invalid) and delete them afterwards.
+// Run with: npm run test:integration   (needs a migrated database with units seeded)
+import "dotenv/config";
+import assert from "node:assert/strict";
+import type { AddressInfo } from "node:net";
+import { after, before, describe, it } from "node:test";
+
+const { default: app } = await import("../../src/app.js");
+const { default: prisma } = await import("../../src/lib/prisma.js");
+const { authService } = await import("../../src/services/auth.service.js");
+
+const stamp = Date.now();
+const PASSWORD = "Passw0rdTest";
+const server = app.listen(0);
+const BASE = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/v1`;
+const createdUserIds = new Set<number>();
+const createdOrgIds = new Set<number>();
+
+interface Result {
+  status: number;
+  json: any;
+}
+
+const call = async (
+  method: string,
+  path: string,
+  options: { token?: string; body?: unknown; form?: FormData } = {},
+): Promise<Result> => {
+  const res = await fetch(`${BASE}/${path}`, {
+    method,
+    headers: {
+      ...(options.body !== undefined ? { "Content-Type": "application/json" } : {}),
+      ...(options.token ? { Authorization: `Bearer ${options.token}` } : {}),
+    },
+    body: options.form ?? (options.body !== undefined ? JSON.stringify(options.body) : undefined),
+  });
+  let json: any = null;
+  try {
+    json = await res.json();
+  } catch {
+    // empty body
+  }
+  return { status: res.status, json };
+};
+
+const decode = (jwt: string) => JSON.parse(Buffer.from(jwt.split(".")[1]!, "base64url").toString());
+const track = (token: string) => {
+  const payload = decode(token);
+  createdUserIds.add(payload.id);
+  createdOrgIds.add(payload.organizationId);
+};
+
+const registerAndLogin = async (tag: string) => {
+  const email = `qqtest-${tag}-${stamp}@example.invalid`;
+  // Created via the service so the suite is not throttled by the per-IP registration limit
+  // (the HTTP register route itself is covered by the rate-limit unit of the e2e script).
+  await authService.register({
+    name: `QQTEST ${tag}`,
+    email,
+    password: PASSWORD,
+    companyName: `QQTEST ${tag} ${stamp}`,
+  });
+  const login = await call("POST", "auth/login", { body: { email, password: PASSWORD } });
+  assert.equal(login.status, 200, JSON.stringify(login.json));
+  track(login.json.data.accessToken);
+  return { email, ...login.json.data } as { email: string; accessToken: string; refreshToken: string };
+};
+
+/** Invites `email` with `role` as `inviter` and accepts the invitation. */
+const joinAs = async (inviterToken: string, tag: string, role: string) => {
+  const email = `qqtest-${tag}-${stamp}@example.invalid`;
+  const invite = await call("POST", "members/invitations", { token: inviterToken, body: { email, role } });
+  assert.equal(invite.status, 201, JSON.stringify(invite.json));
+  const accepted = await call("POST", "auth/accept-invitation", {
+    body: { token: invite.json.data.token, name: `QQTEST ${tag}`, password: PASSWORD },
+  });
+  assert.equal(accepted.status, 201, JSON.stringify(accepted.json));
+  track(accepted.json.data.accessToken);
+  return { email, token: accepted.json.data.accessToken as string, userId: decode(accepted.json.data.accessToken).id as number };
+};
+
+let unitId = 1;
+const line = (over: Record<string, unknown> = {}) => ({
+  description: "Providing and fixing vitrified tiles",
+  unitId,
+  quantity: 10,
+  price: 100,
+  taxRate: 0,
+  total: 1,
+  ...over,
+});
+const quotationBody = (over: Record<string, unknown> = {}) => ({
+  clientName: "Ravi Kumar",
+  address: "12 MG Road",
+  quotation: [line()],
+  subtotal: 1,
+  grandTotal: 1,
+  ...over,
+});
+
+before(async () => {
+  const units = await call("GET", "uom");
+  assert.ok(units.json?.data?.length > 0, "database needs seeded units (npm run seed)");
+  unitId = units.json.data[0].id;
+});
+
+after(async () => {
+  server.close();
+  const orgIds = [...createdOrgIds];
+  const userIds = [...createdUserIds];
+  // Only ever delete the throwaway accounts this run created.
+  const users = await prisma.user.findMany({ where: { id: { in: userIds } }, select: { id: true, email: true } });
+  const safe = users.filter((u) => /^qqtest-.*@example\.invalid$/.test(u.email) || /^guest-[0-9a-f]{12}@guest\.quickquote\.local$/.test(u.email));
+  await prisma.organization.deleteMany({ where: { id: { in: orgIds } } });
+  await prisma.user.deleteMany({ where: { id: { in: safe.map((u) => u.id) } } });
+  await prisma.$disconnect();
+});
+
+describe("tenant isolation", () => {
+  it("never shows one workspace's records to another", async () => {
+    const a = await registerAndLogin("iso-a");
+    const b = await registerAndLogin("iso-b");
+
+    const created = await call("POST", "quotations", { token: a.accessToken, body: quotationBody() });
+    assert.equal(created.status, 201, JSON.stringify(created.json));
+    const quotation = (await call("GET", "quotations", { token: a.accessToken })).json.data[0];
+
+    assert.equal((await call("GET", "quotations", { token: b.accessToken })).json.data.length, 0);
+    assert.equal((await call("GET", `quotations/${quotation.id}`, { token: b.accessToken })).status, 404);
+    assert.equal((await call("PUT", `quotations/${quotation.id}`, { token: b.accessToken, body: quotationBody() })).status, 404);
+    assert.equal((await call("DELETE", `quotations/${quotation.id}`, { token: b.accessToken })).status, 404);
+
+    // B cannot raise an invoice from A's quotation or point an item at A's category.
+    const invoice = await call("POST", "invoices", {
+      token: b.accessToken,
+      body: { clientName: "x", address: "y", quotationId: quotation.id, items: [line()] },
+    });
+    assert.equal(invoice.status, 404);
+    const categoriesA = (await call("GET", "categories", { token: a.accessToken })).json.data;
+    const item = await call("POST", "items", {
+      token: b.accessToken,
+      body: { categoryId: categoriesA[0].id, unitId, baseRate: 10, description: "stolen category" },
+    });
+    assert.equal(item.status, 400);
+
+    // Tenant boundaries also cover the team list.
+    const membersB = (await call("GET", "members", { token: b.accessToken })).json.data;
+    assert.ok(membersB.every((m: { email: string }) => !m.email.includes("iso-a")));
+  });
+});
+
+describe("roles and team management", () => {
+  let owner: { accessToken: string; refreshToken: string };
+  let admin: { token: string; userId: number };
+  let estimator: { token: string; userId: number };
+  let accountant: { token: string; userId: number };
+  let viewer: { token: string; userId: number };
+  let quotationId: number;
+
+  before(async () => {
+    owner = await registerAndLogin("roles-owner");
+    admin = await joinAs(owner.accessToken, "roles-admin", "ADMIN");
+    estimator = await joinAs(owner.accessToken, "roles-est", "ESTIMATOR");
+    accountant = await joinAs(owner.accessToken, "roles-acc", "ACCOUNTANT");
+    viewer = await joinAs(owner.accessToken, "roles-view", "VIEWER");
+  });
+
+  it("lets every role read workspace data", async () => {
+    for (const who of [estimator, accountant, viewer]) {
+      for (const path of ["quotations", "invoices", "payments", "items", "categories", "metrics", "profile"])
+        assert.equal((await call("GET", path, { token: who.token })).status, 200, path);
+    }
+  });
+
+  it("keeps viewers read-only", async () => {
+    const t = viewer.token;
+    assert.equal((await call("POST", "quotations", { token: t, body: quotationBody() })).status, 403);
+    assert.equal((await call("POST", "invoices", { token: t, body: { clientName: "x", address: "y", items: [line()] } })).status, 403);
+    assert.equal((await call("POST", "payments", { token: t, body: { invoiceId: 1, amount: 1, date: "2026-01-01", method: "CASH" } })).status, 403);
+    assert.equal((await call("POST", "items", { token: t, body: { categoryId: 1, unitId, baseRate: 1, description: "x" } })).status, 403);
+    assert.equal((await call("POST", "generate", { token: t, body: { prompt: "tiles" } })).status, 403);
+    assert.equal((await call("GET", "members", { token: t })).status, 403);
+  });
+
+  it("lets estimators manage quotations but not invoices or the catalog", async () => {
+    const created = await call("POST", "quotations", { token: estimator.token, body: quotationBody() });
+    assert.equal(created.status, 201, JSON.stringify(created.json));
+    quotationId = (await call("GET", "quotations", { token: estimator.token })).json.data[0].id;
+    assert.equal((await call("PUT", `quotations/${quotationId}`, { token: estimator.token, body: quotationBody({ clientName: "Edited" }) })).status, 200);
+    assert.equal((await call("POST", "invoices", { token: estimator.token, body: { clientName: "x", address: "y", items: [line()] } })).status, 403);
+    assert.equal((await call("POST", "items", { token: estimator.token, body: { categoryId: 1, unitId, baseRate: 1, description: "x" } })).status, 403);
+  });
+
+  it("lets accountants manage invoices and payments but not quotations", async () => {
+    assert.equal((await call("POST", "quotations", { token: accountant.token, body: quotationBody() })).status, 403);
+    assert.equal((await call("DELETE", `quotations/${quotationId}`, { token: accountant.token })).status, 403);
+    const invoice = await call("POST", "invoices", {
+      token: accountant.token,
+      body: { clientName: "Ravi", address: "y", quotationId, items: [line()] },
+    });
+    assert.equal(invoice.status, 201, JSON.stringify(invoice.json));
+    const payment = await call("POST", "payments", {
+      token: accountant.token,
+      body: { invoiceId: invoice.json.data.id, amount: 400, date: "2026-12-01", method: "upi" },
+    });
+    assert.equal(payment.status, 201, JSON.stringify(payment.json));
+    const tooMuch = await call("POST", "payments", {
+      token: accountant.token,
+      body: { invoiceId: invoice.json.data.id, amount: 700, date: "2026-12-01", method: "CASH" },
+    });
+    assert.equal(tooMuch.status, 400);
+  });
+
+  it("limits who can manage the team", async () => {
+    // Members cannot invite or change anyone.
+    for (const who of [estimator, accountant, viewer])
+      assert.equal((await call("POST", "members/invitations", { token: who.token, body: { email: `x-${stamp}@example.invalid`, role: "VIEWER" } })).status, 403);
+
+    const ownerId = decode(owner.accessToken).id;
+    // Nobody can modify the owner or themselves.
+    assert.equal((await call("PATCH", `members/${ownerId}`, { token: admin.token, body: { status: "SUSPENDED" } })).status, 403);
+    assert.equal((await call("PATCH", `members/${admin.userId}`, { token: admin.token, body: { role: "VIEWER" } })).status, 400);
+    // Admins cannot create or change admins; owners can.
+    const adminInvite = await call("POST", "members/invitations", { token: admin.token, body: { email: `adm2-${stamp}@example.invalid`, role: "ADMIN" } });
+    assert.equal(adminInvite.status, 403);
+    assert.equal((await call("PATCH", `members/${estimator.userId}`, { token: admin.token, body: { role: "ADMIN" } })).status, 403);
+    // Roles cannot be set to OWNER.
+    assert.equal((await call("PATCH", `members/${viewer.userId}`, { token: owner.accessToken, body: { role: "OWNER" } })).status, 422);
+    // Admins can manage the other roles, and the change takes effect immediately.
+    const promoted = await call("PATCH", `members/${viewer.userId}`, { token: admin.token, body: { role: "ESTIMATOR" } });
+    assert.equal(promoted.status, 200, JSON.stringify(promoted.json));
+    assert.equal((await call("POST", "quotations", { token: viewer.token, body: quotationBody() })).status, 201);
+  });
+
+  it("locks out suspended members right away and restores them", async () => {
+    assert.equal((await call("PATCH", `members/${estimator.userId}`, { token: admin.token, body: { status: "SUSPENDED" } })).status, 200);
+    assert.equal((await call("GET", "quotations", { token: estimator.token })).status, 401);
+    assert.equal((await call("PATCH", `members/${estimator.userId}`, { token: owner.accessToken, body: { status: "ACTIVE" } })).status, 200);
+    assert.equal((await call("GET", "quotations", { token: estimator.token })).status, 200);
+  });
+
+  it("records team changes in the audit log", async () => {
+    const orgId = decode(owner.accessToken).organizationId;
+    const actions = (await prisma.auditLog.findMany({ where: { organizationId: orgId } })).map((e) => e.action);
+    for (const expected of ["member.invited", "member.joined", "member.role_changed", "member.suspended"])
+      assert.ok(actions.includes(expected), `missing audit action ${expected}`);
+  });
+
+  it("validates invitations: single use, revocable, no existing accounts", async () => {
+    const email = `qqtest-once-${stamp}@example.invalid`;
+    const invite = await call("POST", "members/invitations", { token: owner.accessToken, body: { email, role: "VIEWER" } });
+    const token = invite.json.data.token as string;
+    const preview = await call("GET", `auth/invitations/${token}`);
+    assert.equal(preview.status, 200);
+    assert.equal(preview.json.data.email, email);
+
+    const first = await call("POST", "auth/accept-invitation", { body: { token, name: "Once", password: PASSWORD } });
+    assert.equal(first.status, 201);
+    track(first.json.data.accessToken);
+    const second = await call("POST", "auth/accept-invitation", { body: { token, name: "Twice", password: PASSWORD } });
+    assert.equal(second.status, 404);
+
+    // Inviting someone who already has an account is refused (sessions are single-workspace).
+    const existing = await call("POST", "members/invitations", { token: owner.accessToken, body: { email, role: "VIEWER" } });
+    assert.equal(existing.status, 409);
+
+    const revoked = await call("POST", "members/invitations", { token: owner.accessToken, body: { email: `rev-${stamp}@example.invalid`, role: "VIEWER" } });
+    assert.equal((await call("DELETE", `members/invitations/${revoked.json.data.id}`, { token: owner.accessToken })).status, 200);
+    assert.equal((await call("GET", `auth/invitations/${revoked.json.data.token}`)).status, 404);
+  });
+
+  it("only lets admins change company details", async () => {
+    const form = new FormData();
+    form.set("name", "QQTEST roles-est");
+    form.set("companyName", "Hijacked Co");
+    assert.equal((await call("PUT", "profile", { token: accountant.token, form })).status, 403);
+
+    // Unchanged company fields (the form always posts them) must not block a name change.
+    const profile = (await call("GET", "profile", { token: accountant.token })).json.data;
+    const nameOnly = new FormData();
+    nameOnly.set("name", "Renamed Accountant");
+    nameOnly.set("companyName", profile.companyName ?? "");
+    assert.equal((await call("PUT", "profile", { token: accountant.token, form: nameOnly })).status, 200);
+  });
+});
+
+describe("financial correctness", () => {
+  let token: string;
+  before(async () => {
+    token = (await registerAndLogin("money")).accessToken;
+  });
+
+  it("ignores client-supplied totals and stores fractional quantities", async () => {
+    const created = await call("POST", "quotations", {
+      token,
+      body: quotationBody({
+        quotation: [line({ quantity: 12.5, price: 80, taxRate: 0 }), line({ quantity: 3, price: 10.5, taxRate: 0 })],
+        subtotal: 1,
+        taxAmount: 1,
+        grandTotal: 1,
+        discount: 31.5,
+        taxRate: 10,
+      }),
+    });
+    assert.equal(created.status, 201, JSON.stringify(created.json));
+    const stored = (await call("GET", "quotations", { token })).json.data[0];
+    // 12.5*80 = 1000, 3*10.5 = 31.5 -> 1031.5; GST 10% = 103.15; minus 31.5 discount
+    assert.equal(stored.subtotal, 1031.5);
+    assert.equal(stored.taxAmount, 103.15);
+    assert.equal(stored.grandTotal, 1103.15);
+    assert.equal(stored.items[0].quantity, 12.5);
+  });
+
+  it("rejects bad money input", async () => {
+    const bad = (over: Record<string, unknown>) => call("POST", "quotations", { token, body: quotationBody(over) });
+    assert.equal((await bad({ quotation: [line({ quantity: 0 })] })).status, 422);
+    assert.equal((await bad({ quotation: [line({ price: -5 })] })).status, 422);
+    assert.equal((await bad({ quotation: [line({ unitId: 99999999 })] })).status, 400);
+    assert.equal((await bad({ discount: 99999 })).status, 400);
+    assert.equal((await bad({ taxRate: 150 })).status, 422);
+    assert.equal((await bad({ quotation: [] })).status, 422);
+  });
+
+  it("refuses GST on both the lines and the document", async () => {
+    const both = await call("POST", "quotations", {
+      token,
+      body: quotationBody({ quotation: [line({ taxRate: 18 })], taxRate: 5 }),
+    });
+    assert.equal(both.status, 400);
+    assert.match(both.json.message, /either on each line or on the whole document/);
+    assert.equal((await call("POST", "quotations", { token, body: quotationBody({ quotation: [line({ taxRate: 18 })] }) })).status, 201);
+  });
+});
+
+describe("sessions", () => {
+  it("rotates refresh tokens and rejects replays", async () => {
+    const user = await registerAndLogin("session");
+    const refreshed = await call("POST", "auth/refresh-token", { body: { refreshToken: user.refreshToken } });
+    assert.equal(refreshed.status, 200);
+    assert.equal((await call("POST", "auth/refresh-token", { body: { refreshToken: user.refreshToken } })).status, 401);
+    // Access and refresh tokens are not interchangeable.
+    assert.equal((await call("GET", "profile", { token: user.refreshToken })).status, 401);
+    assert.equal((await call("POST", "auth/refresh-token", { body: { refreshToken: user.accessToken } })).status, 401);
+  });
+
+  it("gives each guest an isolated workspace", async () => {
+    const one = await call("POST", "auth/guest-login");
+    const two = await call("POST", "auth/guest-login");
+    assert.equal(one.status, 200);
+    track(one.json.data.accessToken);
+    track(two.json.data.accessToken);
+    await call("POST", "quotations", { token: one.json.data.accessToken, body: quotationBody() });
+    assert.equal((await call("GET", "quotations", { token: two.json.data.accessToken })).json.data.length, 0);
+  });
+});
+
+describe("customers, sites and flexible line items", () => {
+  let owner: { accessToken: string };
+  let viewer: { token: string };
+  let accountant: { token: string };
+  let other: { accessToken: string };
+  let customerId: number;
+  let projectId: number;
+
+  before(async () => {
+    owner = await registerAndLogin("party-owner");
+    viewer = await joinAs(owner.accessToken, "party-view", "VIEWER");
+    accountant = await joinAs(owner.accessToken, "party-acc", "ACCOUNTANT");
+    other = await registerAndLogin("party-other");
+  });
+
+  it("manages customers by role and keeps them per workspace", async () => {
+    const body = {
+      name: "Sharma Constructions",
+      type: "BUSINESS",
+      email: "sharma@example.invalid",
+      phone: "9876543210",
+      gstNumber: "27aapfu0939f1zv",
+      billingAddress: "Plot 4, Andheri East",
+    };
+    assert.equal((await call("POST", "customers", { token: viewer.token, body })).status, 403);
+    const created = await call("POST", "customers", { token: accountant.token, body });
+    assert.equal(created.status, 201, JSON.stringify(created.json));
+    customerId = created.json.data.id;
+    assert.equal(created.json.data.gstNumber, "27AAPFU0939F1ZV");
+
+    assert.equal((await call("GET", "customers", { token: viewer.token })).json.data.length, 1);
+    assert.equal((await call("GET", "customers?q=sharma", { token: viewer.token })).json.data.length, 1);
+    assert.equal((await call("GET", "customers?q=nomatch", { token: viewer.token })).json.data.length, 0);
+    assert.equal((await call("GET", `customers/${customerId}`, { token: other.accessToken })).status, 404);
+    assert.equal((await call("GET", "customers", { token: other.accessToken })).json.data.length, 0);
+    assert.equal((await call("POST", "customers", { token: owner.accessToken, body: { name: "" } })).status, 422);
+    assert.equal((await call("POST", "customers", { token: owner.accessToken, body: { name: "Bad GST", gstNumber: "123" } })).status, 422);
+  });
+
+  it("manages sites, scoped to a customer and unique by reference", async () => {
+    const created = await call("POST", "projects", {
+      token: owner.accessToken,
+      body: { name: "Flat 4B", customerId, reference: "BLDG-A/W2/402", siteAddress: "Wing 2, Sunrise Heights" },
+    });
+    assert.equal(created.status, 201, JSON.stringify(created.json));
+    projectId = created.json.data.id;
+    assert.equal(created.json.data.customer.name, "Sharma Constructions");
+
+    const duplicate = await call("POST", "projects", { token: owner.accessToken, body: { name: "Again", reference: "BLDG-A/W2/402" } });
+    assert.equal(duplicate.status, 409);
+    const foreignCustomer = await call("POST", "projects", { token: other.accessToken, body: { name: "Steal", customerId } });
+    assert.equal(foreignCustomer.status, 400);
+    assert.equal((await call("GET", `projects?customerId=${customerId}`, { token: viewer.token })).json.data.length, 1);
+    assert.equal((await call("GET", `projects/${projectId}`, { token: other.accessToken })).status, 404);
+  });
+
+  it("links quotations to a customer and site and keeps text snapshots", async () => {
+    const created = await call("POST", "quotations", {
+      token: owner.accessToken,
+      body: { customerId, projectId, quotation: [line()] },
+    });
+    assert.equal(created.status, 201, JSON.stringify(created.json));
+    const quotation = (await call("GET", "quotations", { token: owner.accessToken })).json.data[0];
+    assert.equal(quotation.customerId, customerId);
+    assert.equal(quotation.projectId, projectId);
+    assert.equal(quotation.clientName, "Sharma Constructions");
+    assert.equal(quotation.projectName, "Flat 4B");
+    assert.equal(quotation.address, "Wing 2, Sunrise Heights");
+    assert.match(quotation.quotationNo, /^SC-/);
+
+    // Editing the customer later must not rewrite documents already issued.
+    assert.equal((await call("PUT", `customers/${customerId}`, { token: owner.accessToken, body: { name: "Sharma Group" } })).status, 200);
+    const after = (await call("GET", `quotations/${quotation.id}`, { token: owner.accessToken })).json.data;
+    assert.equal(after.clientName, "Sharma Constructions");
+
+    // Another workspace cannot attach this customer, and a name is needed without one.
+    const foreign = await call("POST", "quotations", { token: other.accessToken, body: { customerId, quotation: [line()] } });
+    assert.equal(foreign.status, 400);
+    const noCustomerNoName = await call("POST", "quotations", { token: owner.accessToken, body: { address: "x", quotation: [line()] } });
+    assert.equal(noCustomerNoName.status, 422);
+  });
+
+  it("carries the customer and site onto invoices raised from a quotation", async () => {
+    const quotation = (await call("GET", "quotations", { token: owner.accessToken })).json.data[0];
+    const invoice = await call("POST", "invoices", {
+      token: accountant.token,
+      body: { quotationId: quotation.id, items: [line()] },
+    });
+    assert.equal(invoice.status, 201, JSON.stringify(invoice.json));
+    assert.equal(invoice.json.data.customerId, customerId);
+    assert.equal(invoice.json.data.projectId, projectId);
+    assert.equal(invoice.json.data.clientName, "Sharma Constructions");
+  });
+
+  it("refuses to delete customers and sites that documents still use", async () => {
+    assert.equal((await call("DELETE", `customers/${customerId}`, { token: owner.accessToken })).status, 409);
+    assert.equal((await call("DELETE", `projects/${projectId}`, { token: owner.accessToken })).status, 409);
+    const unused = await call("POST", "customers", { token: owner.accessToken, body: { name: "Temp" } });
+    assert.equal((await call("DELETE", `customers/${unused.json.data.id}`, { token: owner.accessToken })).status, 200);
+    assert.equal((await call("PUT", `customers/${customerId}`, { token: owner.accessToken, body: { isActive: false } })).status, 200);
+    assert.equal((await call("GET", "customers", { token: owner.accessToken })).json.data.length, 0);
+  });
+
+  it("supports lump-sum lines without quantity or unit, mixed with measured lines", async () => {
+    const body = {
+      clientName: "Walk-in",
+      address: "Shop 9",
+      quotation: [
+        { description: "Waterproofing, lump sum", pricingMode: "LUMP_SUM", price: 4500, taxRate: 0 },
+        line({ quantity: 12.5, price: 80 }),
+      ],
+    };
+    const created = await call("POST", "quotations", { token: owner.accessToken, body });
+    assert.equal(created.status, 201, JSON.stringify(created.json));
+    const stored = (await call("GET", "quotations", { token: owner.accessToken })).json.data.find(
+      (q: { clientName: string }) => q.clientName === "Walk-in",
+    );
+    assert.equal(stored.items[0].pricingMode, "LUMP_SUM");
+    assert.equal(stored.items[0].quantity, 1);
+    assert.equal(stored.items[0].total, 4500);
+    assert.equal(stored.items[1].pricingMode, "QUANTITY_RATE");
+    assert.equal(stored.grandTotal, 5500);
+
+    const invoice = await call("POST", "invoices", {
+      token: owner.accessToken,
+      body: { clientName: "Walk-in", address: "Shop 9", items: body.quotation },
+    });
+    assert.equal(invoice.status, 201, JSON.stringify(invoice.json));
+    assert.equal(invoice.json.data.items[0].pricingMode, "LUMP_SUM");
+    assert.equal(invoice.json.data.items[1].pricingMode, "QUANTITY_RATE");
+
+    const edited = await call("PUT", `quotations/${stored.id}`, {
+      token: owner.accessToken,
+      body: { ...body, quotation: [{ description: "Waterproofing", pricingMode: "LUMP_SUM", price: 6000 }] },
+    });
+    assert.equal(edited.status, 200, JSON.stringify(edited.json));
+    assert.equal((await call("GET", `quotations/${stored.id}`, { token: owner.accessToken })).json.data.grandTotal, 6000);
+  });
+
+  it("still requires quantity and unit on measured lines and an amount on lump-sum lines", async () => {
+    const post = (quotation: unknown[]) =>
+      call("POST", "quotations", { token: owner.accessToken, body: { clientName: "x", address: "y", quotation } });
+    assert.equal((await post([{ description: "no unit", quantity: 1, price: 5 }])).status, 422);
+    assert.equal((await post([{ description: "no qty", unitId, price: 5 }])).status, 422);
+    assert.equal((await post([{ description: "no amount", pricingMode: "LUMP_SUM" }])).status, 422);
+    assert.equal((await post([{ description: "bad mode", pricingMode: "WEIRD", price: 5 }])).status, 422);
+  });
+});

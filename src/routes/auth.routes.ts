@@ -10,7 +10,13 @@ import { validate } from "../middleware/validator.middleware.js";
 import {
   userRegisterValidator,
   userLoginValidator,
+  acceptInvitationValidator,
+  invitationTokenParam,
 } from "../validators/index.js";
+import {
+  acceptInvitation,
+  previewInvitation,
+} from "../controllers/member.controller.js";
 import { verifyJWT } from "../middleware/auth.middleware.js";
 import {
   registerUpload,
@@ -18,6 +24,7 @@ import {
 } from "../middleware/multer.middleware.js";
 import {
   guestRateLimit,
+  inviteRateLimit,
   loginRateLimit,
   refreshRateLimit,
   registerRateLimit,
@@ -48,6 +55,12 @@ router
     registerUser
   );
 router.route("/login").post(loginRateLimit, userLoginValidator(), validate, login);
+router
+  .route("/invitations/:token")
+  .get(inviteRateLimit, invitationTokenParam(), validate, previewInvitation);
+router
+  .route("/accept-invitation")
+  .post(inviteRateLimit, acceptInvitationValidator(), validate, acceptInvitation);
 router.route("/guest-login").post(guestRateLimit, guestLogin);
 router.route("/refresh-token").post(refreshRateLimit, refreshAccessToken);
 
