@@ -1,5 +1,7 @@
-import { Prisma } from "@prisma/client";
+import { Prisma, type QuotationStatus } from "@prisma/client";
 import prisma from "../lib/prisma.js";
+import { ApiError } from "../utils/apierror.js";
+import { EVENT_FOR_STATUS } from "../utils/quotation-status.js";
 
 const quotationInclude = {
   items: {
@@ -23,6 +25,13 @@ const toApiQuotation = (quote: Prisma.QuotationGetPayload<{ include: typeof quot
   projectName: quote.projectNameSnapshot ?? "",
   address: quote.siteAddressSnapshot ?? quote.billingAddressSnapshot ?? "",
   instructions: quote.notes ?? "",
+  terms: quote.termsSnapshot,
+  validUntil: quote.validUntil,
+  sentAt: quote.sentAt,
+  viewedAt: quote.viewedAt,
+  acceptedAt: quote.acceptedAt,
+  rejectedAt: quote.rejectedAt,
+  convertedAt: quote.convertedAt,
   items: quote.items.map((item) => ({
     id: item.id,
     description: item.description,
@@ -72,7 +81,30 @@ export const quotationRepository = {
       return apiRow;
     });
   },
+  /** Workspace defaults applied to new quotations. */
+  async getDocumentDefaults(organizationId: number) {
+    const settings = await prisma.organizationSettings.findUnique({
+      where: { organizationId },
+      select: { defaultTerms: true, quotationValidityDays: true },
+    });
+    return {
+      defaultTerms: settings?.defaultTerms ?? null,
+      validityDays: settings?.quotationValidityDays ?? 15,
+    };
+  },
+
+  /** Quotations whose validity has passed and that nobody answered become EXPIRED. */
+  async expireStale(organizationId: number) {
+    const today = new Date();
+    today.setUTCHours(0, 0, 0, 0);
+    await prisma.quotation.updateMany({
+      where: { organizationId, status: { in: ["SENT", "VIEWED"] }, validUntil: { lt: today } },
+      data: { status: "EXPIRED" },
+    });
+  },
+
   async findAll(organizationId: number) {
+    await this.expireStale(organizationId);
     const rows = await prisma.quotation.findMany({
       where: { organizationId },
       include: quotationInclude,
@@ -81,6 +113,7 @@ export const quotationRepository = {
     return rows.map(toApiQuotation);
   },
   async findById(id: number, organizationId: number) {
+    await this.expireStale(organizationId);
     const row = await prisma.quotation.findFirst({
       where: { id, organizationId },
       include: quotationInclude,
@@ -135,6 +168,111 @@ export const quotationRepository = {
       return apiRow;
     });
   },
+  /** Manual status change with its timeline event; pending customer links stop working. */
+  async applyStatus(
+    id: number,
+    organizationId: number,
+    actorUserId: number,
+    from: QuotationStatus,
+    to: QuotationStatus,
+    note?: string,
+  ) {
+    const now = new Date();
+    await prisma.$transaction(async (tx) => {
+      const changed = await tx.quotation.updateMany({
+        where: { id, organizationId, status: from },
+        data: {
+          status: to,
+          ...(to === "SENT" && { sentAt: now }),
+          ...(to === "ACCEPTED" && { acceptedAt: now }),
+          ...(to === "REJECTED" && { rejectedAt: now }),
+        },
+      });
+      if (changed.count === 0) throw new ApiError(409, "The quotation changed. Refresh and try again.");
+      if (to !== "SENT") {
+        await tx.quotationShare.updateMany({
+          where: { quotationId: id, response: "PENDING", OR: [{ expiresAt: null }, { expiresAt: { gt: now } }] },
+          data: { expiresAt: now },
+        });
+      }
+      await tx.quotationEvent.create({
+        data: {
+          quotationId: id,
+          actorUserId,
+          eventType: EVENT_FOR_STATUS[to] ?? "UPDATED",
+          message: note || (to === "DRAFT" ? "Reopened as draft" : null),
+          metadata: { manual: true, from, to },
+        },
+      });
+    });
+  },
+
+  /** Raising an invoice marks the quotation as converted (unless it was turned down). */
+  async markConverted(id: number, organizationId: number, actorUserId: number) {
+    const now = new Date();
+    await prisma.$transaction(async (tx) => {
+      const changed = await tx.quotation.updateMany({
+        where: { id, organizationId, status: { in: ["DRAFT", "SENT", "VIEWED", "ACCEPTED"] } },
+        data: { status: "CONVERTED", convertedAt: now },
+      });
+      if (changed.count === 0) return;
+      await tx.quotationShare.updateMany({
+        where: { quotationId: id, response: "PENDING", OR: [{ expiresAt: null }, { expiresAt: { gt: now } }] },
+        data: { expiresAt: now },
+      });
+      await tx.quotationEvent.create({
+        data: { quotationId: id, actorUserId, eventType: "CONVERTED_TO_INVOICE" },
+      });
+    });
+  },
+
+  async history(id: number) {
+    const [revisions, events] = await Promise.all([
+      prisma.quotationRevision.findMany({
+        where: { quotationId: id },
+        orderBy: { revisionNumber: "desc" },
+        select: {
+          revisionNumber: true,
+          createdAt: true,
+          snapshot: true,
+          createdBy: { select: { id: true, name: true } },
+        },
+      }),
+      prisma.quotationEvent.findMany({
+        where: { quotationId: id },
+        orderBy: { createdAt: "desc" },
+        select: {
+          id: true,
+          eventType: true,
+          message: true,
+          metadata: true,
+          createdAt: true,
+          actor: { select: { id: true, name: true } },
+        },
+      }),
+    ]);
+    return {
+      revisions: revisions.map((revision) => {
+        const snapshot = revision.snapshot as { grandTotal?: number; items?: unknown[] } | null;
+        return {
+          revisionNumber: revision.revisionNumber,
+          createdAt: revision.createdAt,
+          createdBy: revision.createdBy,
+          grandTotal: snapshot?.grandTotal ?? null,
+          itemCount: Array.isArray(snapshot?.items) ? snapshot.items.length : null,
+        };
+      }),
+      events,
+    };
+  },
+
+  findRevision(quotationId: number, revisionNumber: number) {
+    return prisma.quotationRevision.findUnique({
+      where: { quotationId_revisionNumber: { quotationId, revisionNumber } },
+      select: { revisionNumber: true, createdAt: true, snapshot: true, createdBy: { select: { id: true, name: true } } },
+    });
+  },
+
   findInvoiceForQuotation(id: number, organizationId: number) {
     return prisma.invoice.findFirst({
       where: { quotationId: id, organizationId },

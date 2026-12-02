@@ -20,6 +20,12 @@ export const userRepository = {
     panNumber?: string | null;
     services?: string | null;
     address?: string | null;
+    defaultTerms?: string | null;
+    quotationValidityDays?: number;
+    bankAccountName?: string | null;
+    bankName?: string | null;
+    bankAccountNumber?: string | null;
+    bankIfsc?: string | null;
   }) {
     return authRepository.updateProfile(input);
   },

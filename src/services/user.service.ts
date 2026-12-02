@@ -19,6 +19,11 @@ const ORG_FIELDS = [
   "panNumber",
   "services",
   "address",
+  "defaultTerms",
+  "bankAccountName",
+  "bankName",
+  "bankAccountNumber",
+  "bankIfsc",
 ] as const;
 
 export const userService = {
@@ -47,10 +52,16 @@ export const userService = {
     const current = await userRepository.findProfile(userId, organizationId);
     if (!current) throw new ApiError(404, "User not found.");
 
+    const validityDays =
+      body.quotationValidityDays === undefined || String(body.quotationValidityDays).trim() === ""
+        ? undefined
+        : Number(body.quotationValidityDays);
+
     // Company details and branding are shared by the whole workspace. The profile form
     // always posts every field, so only genuine changes count as editing them.
     const touchesWorkspace =
       Boolean(logoFile || signatureFile) ||
+      (validityDays !== undefined && validityDays !== current.quotationValidityDays) ||
       ORG_FIELDS.some(
         (field) =>
           body[field] !== undefined &&
@@ -77,12 +88,16 @@ export const userService = {
       ]);
 
       const orgUpdates = isAdmin
-        ? Object.fromEntries(
-            ORG_FIELDS.filter((field) => body[field] !== undefined).map((field) => [
-              field,
-              optionalText(body[field]),
-            ]),
-          )
+        ? {
+            ...Object.fromEntries(
+              ORG_FIELDS.filter((field) => body[field] !== undefined).map((field) => [
+                field,
+                optionalText(body[field]),
+              ]),
+            ),
+            // A blank validity keeps the current value; the column cannot be empty.
+            ...(validityDays !== undefined && { quotationValidityDays: validityDays }),
+          }
         : {};
 
       await userRepository.updateProfile({

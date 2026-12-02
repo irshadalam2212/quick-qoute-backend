@@ -56,6 +56,12 @@ const toSafeUser = (
     address: settings?.address ?? null,
     logo: settings?.logoUrl ?? null,
     signature: settings?.signatureUrl ?? null,
+    defaultTerms: settings?.defaultTerms ?? null,
+    quotationValidityDays: settings?.quotationValidityDays ?? 15,
+    bankAccountName: settings?.bankAccountName ?? null,
+    bankName: settings?.bankName ?? null,
+    bankAccountNumber: settings?.bankAccountNumber ?? null,
+    bankIfsc: settings?.bankIfsc ?? null,
     createdAt: user.createdAt,
     updatedAt: user.updatedAt,
   };
@@ -266,6 +272,12 @@ export const authRepository = {
     panNumber?: string | null;
     services?: string | null;
     address?: string | null;
+    defaultTerms?: string | null;
+    quotationValidityDays?: number;
+    bankAccountName?: string | null;
+    bankName?: string | null;
+    bankAccountNumber?: string | null;
+    bankIfsc?: string | null;
   }) {
     const { userId, organizationId, name, ...settings } = input;
     return prisma.$transaction(async (tx) => {
@@ -284,6 +296,12 @@ export const authRepository = {
           panNumber: settings.panNumber,
           services: settings.services,
           address: settings.address,
+          defaultTerms: settings.defaultTerms,
+          ...(settings.quotationValidityDays !== undefined && { quotationValidityDays: settings.quotationValidityDays }),
+          bankAccountName: settings.bankAccountName,
+          bankName: settings.bankName,
+          bankAccountNumber: settings.bankAccountNumber,
+          bankIfsc: settings.bankIfsc,
         },
         update: {
           ...(settings.companyName !== undefined && { companyName: settings.companyName }),
@@ -294,6 +312,12 @@ export const authRepository = {
           ...(settings.panNumber !== undefined && { panNumber: settings.panNumber }),
           ...(settings.services !== undefined && { services: settings.services }),
           ...(settings.address !== undefined && { address: settings.address }),
+          ...(settings.defaultTerms !== undefined && { defaultTerms: settings.defaultTerms }),
+          ...(settings.quotationValidityDays !== undefined && { quotationValidityDays: settings.quotationValidityDays }),
+          ...(settings.bankAccountName !== undefined && { bankAccountName: settings.bankAccountName }),
+          ...(settings.bankName !== undefined && { bankName: settings.bankName }),
+          ...(settings.bankAccountNumber !== undefined && { bankAccountNumber: settings.bankAccountNumber }),
+          ...(settings.bankIfsc !== undefined && { bankIfsc: settings.bankIfsc }),
         },
       });
       const user = await tx.user.findUnique({

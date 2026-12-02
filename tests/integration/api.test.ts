@@ -503,3 +503,269 @@ describe("customers, sites and flexible line items", () => {
     assert.equal((await post([{ description: "bad mode", pricingMode: "WEIRD", price: 5 }])).status, 422);
   });
 });
+
+describe("document settings, share links and customer approval", () => {
+  let owner: { accessToken: string };
+  let estimator: { token: string };
+  let viewer: { token: string };
+  let accountant: { token: string };
+  let other: { accessToken: string };
+  const DAY = 24 * 60 * 60 * 1000;
+
+  const newQuotation = async (token: string, over: Record<string, unknown> = {}) => {
+    const created = await call("POST", "quotations", { token, body: quotationBody({ clientName: `Client ${Math.random()}`, ...over }) });
+    assert.equal(created.status, 201, JSON.stringify(created.json));
+    const list = (await call("GET", "quotations", { token })).json.data;
+    return list.find((q: { clientName: string }) => q.clientName.startsWith("Client")) && list[0];
+  };
+  const share = async (token: string, id: number) => {
+    const res = await call("POST", `quotations/${id}/shares`, { token });
+    assert.equal(res.status, 201, JSON.stringify(res.json));
+    return res.json.data as { id: number; token: string; expiresAt: string };
+  };
+
+  before(async () => {
+    owner = await registerAndLogin("p4-owner");
+    estimator = await joinAs(owner.accessToken, "p4-est", "ESTIMATOR");
+    viewer = await joinAs(owner.accessToken, "p4-view", "VIEWER");
+    accountant = await joinAs(owner.accessToken, "p4-acc", "ACCOUNTANT");
+    other = await registerAndLogin("p4-other");
+  });
+
+  it("stores terms, validity and bank details with the company profile", async () => {
+    const profile = (await call("GET", "profile", { token: owner.accessToken })).json.data;
+    const form = new FormData();
+    form.set("name", "QQTEST p4-owner");
+    form.set("companyName", profile.companyName ?? "");
+    form.set("defaultTerms", "1. 50% advance.\n2. Balance on completion.");
+    form.set("quotationValidityDays", "30");
+    form.set("bankAccountName", "Acme Interiors");
+    form.set("bankName", "State Bank");
+    form.set("bankAccountNumber", "123456789012");
+    form.set("bankIfsc", "sbin0001234");
+    const saved = await call("PUT", "profile", { token: owner.accessToken, form });
+    assert.equal(saved.status, 200, JSON.stringify(saved.json));
+    const after = (await call("GET", "profile", { token: owner.accessToken })).json.data;
+    assert.equal(after.defaultTerms, "1. 50% advance.\n2. Balance on completion.");
+    assert.equal(after.quotationValidityDays, 30);
+    assert.equal(after.bankIfsc, "SBIN0001234");
+
+    const bad = new FormData();
+    bad.set("name", "QQTEST p4-owner");
+    bad.set("bankIfsc", "not-an-ifsc");
+    assert.equal((await call("PUT", "profile", { token: owner.accessToken, form: bad })).status, 422);
+    const badDays = new FormData();
+    badDays.set("name", "QQTEST p4-owner");
+    badDays.set("quotationValidityDays", "0");
+    assert.equal((await call("PUT", "profile", { token: owner.accessToken, form: badDays })).status, 422);
+
+    const notAdmin = new FormData();
+    notAdmin.set("name", "QQTEST p4-acc");
+    notAdmin.set("defaultTerms", "Free work forever");
+    assert.equal((await call("PUT", "profile", { token: accountant.token, form: notAdmin })).status, 403);
+  });
+
+  it("applies the workspace terms and validity to new quotations", async () => {
+    const quotation = await newQuotation(estimator.token);
+    assert.equal(quotation.terms, "1. 50% advance.\n2. Balance on completion.");
+    const days = (new Date(quotation.validUntil).getTime() - new Date(quotation.date).getTime()) / DAY;
+    assert.ok(Math.abs(days - 30) <= 1, `validity was ${days} days`);
+    assert.equal(quotation.status, "DRAFT");
+
+    const custom = await call("POST", "quotations", {
+      token: estimator.token,
+      body: quotationBody({ clientName: "Custom Terms", terms: "Cash only.", validUntil: "2099-01-31" }),
+    });
+    assert.equal(custom.status, 201);
+    const stored = (await call("GET", "quotations", { token: estimator.token })).json.data.find((q: { clientName: string }) => q.clientName === "Custom Terms");
+    assert.equal(stored.terms, "Cash only.");
+    assert.equal(String(stored.validUntil).slice(0, 10), "2099-01-31");
+
+    // Status cannot be set on create.
+    await call("POST", "quotations", { token: estimator.token, body: quotationBody({ clientName: "Sneaky", status: "ACCEPTED" }) });
+    const sneaky = (await call("GET", "quotations", { token: estimator.token })).json.data.find((q: { clientName: string }) => q.clientName === "Sneaky");
+    assert.equal(sneaky.status, "DRAFT");
+  });
+
+  it("lets only quotation editors create share links", async () => {
+    const quotation = await newQuotation(estimator.token);
+    assert.equal((await call("POST", `quotations/${quotation.id}/shares`, { token: viewer.token })).status, 403);
+    assert.equal((await call("POST", `quotations/${quotation.id}/shares`, { token: accountant.token })).status, 403);
+    assert.equal((await call("POST", `quotations/${quotation.id}/shares`, { token: other.accessToken })).status, 404);
+    const link = await share(estimator.token, quotation.id);
+    assert.ok(link.token.length >= 40);
+    assert.equal((await call("GET", `quotations/${quotation.id}`, { token: owner.accessToken })).json.data.status, "SENT");
+    assert.equal((await call("GET", `quotations/${quotation.id}/shares`, { token: viewer.token })).json.data.length, 1);
+    assert.equal((await call("GET", `quotations/${quotation.id}/shares`, { token: other.accessToken })).status, 404);
+  });
+
+  it("shows customers the quotation without login, and tracks the first view once", async () => {
+    const quotation = await newQuotation(estimator.token);
+    const { token } = await share(estimator.token, quotation.id);
+
+    const view = await call("GET", `public/quotations/${token}`);
+    assert.equal(view.status, 200, JSON.stringify(view.json));
+    const data = view.json.data;
+    assert.equal(data.quotationNo, quotation.quotationNo);
+    assert.equal(data.canRespond, true);
+    assert.equal(data.items.length, 1);
+    assert.equal(data.grandTotal, quotation.grandTotal);
+    assert.match(data.company.name, /QQTEST p4-owner/);
+    assert.equal(data.company.bank.ifsc, "SBIN0001234");
+    assert.equal(data.terms, "1. 50% advance.\n2. Balance on completion.");
+    // No internal identifiers or staff details leak to the customer.
+    const raw = JSON.stringify(data);
+    assert.ok(!raw.includes("organizationId") && !raw.includes("createdBy") && !raw.includes("@example.invalid"));
+
+    await call("GET", `public/quotations/${token}`);
+    const detail = (await call("GET", `quotations/${quotation.id}`, { token: estimator.token })).json.data;
+    assert.equal(detail.status, "VIEWED");
+    const history = (await call("GET", `quotations/${quotation.id}/history`, { token: estimator.token })).json.data;
+    assert.equal(history.events.filter((e: { eventType: string }) => e.eventType === "VIEWED").length, 1);
+
+    assert.equal((await call("GET", "public/quotations/definitely-not-a-real-token-123456")).status, 404);
+    assert.equal((await call("GET", "public/quotations/short")).status, 422);
+  });
+
+  it("records a customer acceptance once and locks the quotation", async () => {
+    const quotation = await newQuotation(estimator.token);
+    const { token } = await share(estimator.token, quotation.id);
+
+    assert.equal((await call("POST", `public/quotations/${token}/respond`, { body: { response: "ACCEPTED" } })).status, 422);
+    assert.equal((await call("POST", `public/quotations/${token}/respond`, { body: { response: "MAYBE", name: "Ravi" } })).status, 422);
+    const accepted = await call("POST", `public/quotations/${token}/respond`, {
+      body: { response: "ACCEPTED", name: "Ravi Kumar", note: "Please start Monday" },
+    });
+    assert.equal(accepted.status, 200, JSON.stringify(accepted.json));
+    assert.equal((await call("POST", `public/quotations/${token}/respond`, { body: { response: "REJECTED", name: "Ravi Kumar" } })).status, 409);
+
+    const detail = (await call("GET", `quotations/${quotation.id}`, { token: owner.accessToken })).json.data;
+    assert.equal(detail.status, "ACCEPTED");
+    assert.ok(detail.acceptedAt);
+    const view = (await call("GET", `public/quotations/${token}`)).json.data;
+    assert.equal(view.response, "ACCEPTED");
+    assert.equal(view.canRespond, false);
+
+    const history = (await call("GET", `quotations/${quotation.id}/history`, { token: owner.accessToken })).json.data;
+    const event = history.events.find((e: { eventType: string }) => e.eventType === "ACCEPTED");
+    assert.equal(event.metadata.respondentName, "Ravi Kumar");
+    assert.equal(event.message, "Please start Monday");
+    const shares = (await call("GET", `quotations/${quotation.id}/shares`, { token: owner.accessToken })).json.data;
+    assert.equal(shares[0].response, "ACCEPTED");
+    assert.equal(shares[0].responseNote, "Please start Monday");
+
+    const orgId = decode(owner.accessToken).organizationId;
+    const audit = await prisma.auditLog.findMany({ where: { organizationId: orgId, action: "quotation.accepted_by_customer" } });
+    assert.ok(audit.length >= 1);
+
+    // Accepted content is frozen.
+    assert.equal((await call("PUT", `quotations/${quotation.id}`, { token: owner.accessToken, body: quotationBody({ clientName: "Changed" }) })).status, 409);
+  });
+
+  it("invalidates a link when the quotation is revised and supersedes older links", async () => {
+    const quotation = await newQuotation(estimator.token);
+    const first = await share(estimator.token, quotation.id);
+    assert.equal((await call("GET", `public/quotations/${first.token}`)).status, 200);
+
+    // Editing after sending means the customer would no longer be answering what they were shown.
+    await new Promise((resolve) => setTimeout(resolve, 1100));
+    assert.equal((await call("PUT", `quotations/${quotation.id}`, { token: estimator.token, body: quotationBody({ clientName: quotation.clientName, quotation: [line({ price: 250 })] }) })).status, 200);
+    const stale = await call("GET", `public/quotations/${first.token}`);
+    assert.equal(stale.status, 410);
+    assert.equal((await call("POST", `public/quotations/${first.token}/respond`, { body: { response: "ACCEPTED", name: "Ravi" } })).status, 410);
+
+    const second = await share(estimator.token, quotation.id);
+    const fresh = await call("GET", `public/quotations/${second.token}`);
+    assert.equal(fresh.status, 200);
+    assert.equal(fresh.json.data.grandTotal, 2500);
+    // Creating a new link retires the previous one.
+    const third = await share(estimator.token, quotation.id);
+    assert.equal((await call("GET", `public/quotations/${second.token}`)).status, 410);
+    assert.equal((await call("GET", `public/quotations/${third.token}`)).status, 200);
+
+    const declined = await call("POST", `public/quotations/${third.token}/respond`, { body: { response: "REJECTED", name: "Ravi Kumar", note: "Too expensive" } });
+    assert.equal(declined.status, 200);
+    const detail = (await call("GET", `quotations/${quotation.id}`, { token: owner.accessToken })).json.data;
+    assert.equal(detail.status, "REJECTED");
+    assert.ok(detail.rejectedAt);
+    // A declined quotation can be reopened and edited.
+    assert.equal((await call("POST", `quotations/${quotation.id}/status`, { token: estimator.token, body: { status: "DRAFT" } })).status, 200);
+    assert.equal((await call("PUT", `quotations/${quotation.id}`, { token: estimator.token, body: quotationBody({ clientName: quotation.clientName }) })).status, 200);
+  });
+
+  it("lets staff revoke a link and enforces status transitions", async () => {
+    const quotation = await newQuotation(estimator.token);
+    const link = await share(estimator.token, quotation.id);
+    assert.equal((await call("DELETE", `quotations/${quotation.id}/shares/${link.id}`, { token: viewer.token })).status, 403);
+    assert.equal((await call("DELETE", `quotations/${quotation.id}/shares/${link.id}`, { token: estimator.token })).status, 200);
+    assert.equal((await call("GET", `public/quotations/${link.token}`)).status, 410);
+    assert.equal((await call("DELETE", `quotations/${quotation.id}/shares/${link.id}`, { token: estimator.token })).status, 404);
+
+    const status = (to: string, token = estimator.token) =>
+      call("POST", `quotations/${quotation.id}/status`, { token, body: { status: to } });
+    assert.equal((await status("DRAFT")).status, 200); // a sent quotation can be pulled back to draft
+    assert.equal((await status("ACCEPTED")).status, 409); // but a draft cannot jump straight to accepted
+  });
+
+  it("supports manual approval and cancellation with a timeline", async () => {
+    const quotation = await newQuotation(estimator.token);
+    const status = (to: string, note?: string, token = estimator.token) =>
+      call("POST", `quotations/${quotation.id}/status`, { token, body: { status: to, note } });
+    assert.equal((await status("ACCEPTED")).status, 409); // DRAFT cannot jump to ACCEPTED
+    assert.equal((await status("BOGUS")).status, 422);
+    assert.equal((await status("SENT", "Emailed the PDF")).status, 200);
+    assert.equal((await status("ACCEPTED", "Verbally agreed on site", viewer.token)).status, 403);
+    const accepted = await status("ACCEPTED", "Verbally agreed on site");
+    assert.equal(accepted.status, 200, JSON.stringify(accepted.json));
+    assert.equal(accepted.json.data.status, "ACCEPTED");
+    assert.equal((await status("DRAFT")).status, 409); // an accepted quotation can only be cancelled
+    assert.equal((await status("CANCELLED")).status, 200);
+
+    const history = (await call("GET", `quotations/${quotation.id}/history`, { token: viewer.token })).json.data;
+    const types = history.events.map((e: { eventType: string }) => e.eventType);
+    for (const expected of ["CREATED", "SENT", "ACCEPTED", "CANCELLED"]) assert.ok(types.includes(expected), expected);
+    assert.equal(history.events.find((e: { eventType: string }) => e.eventType === "ACCEPTED").message, "Verbally agreed on site");
+  });
+
+  it("refuses to send expired quotations and marks stale ones expired", async () => {
+    const expired = await call("POST", "quotations", {
+      token: estimator.token,
+      body: quotationBody({ clientName: "Already Expired", validUntil: "2020-01-01" }),
+    });
+    assert.equal(expired.status, 201);
+    const list = (await call("GET", "quotations", { token: estimator.token })).json.data;
+    const row = list.find((q: { clientName: string }) => q.clientName === "Already Expired");
+    assert.equal((await call("POST", `quotations/${row.id}/shares`, { token: estimator.token })).status, 409);
+
+    // A sent quotation whose validity has passed becomes EXPIRED when listed.
+    await prisma.quotation.update({ where: { id: row.id }, data: { status: "SENT" } });
+    const refreshed = (await call("GET", `quotations/${row.id}`, { token: estimator.token })).json.data;
+    assert.equal(refreshed.status, "EXPIRED");
+  });
+
+  it("keeps a revision history and converts the quotation when invoiced", async () => {
+    const quotation = await newQuotation(estimator.token);
+    await call("PUT", `quotations/${quotation.id}`, { token: estimator.token, body: quotationBody({ clientName: quotation.clientName, quotation: [line({ price: 120 })] }) });
+    await call("PUT", `quotations/${quotation.id}`, { token: estimator.token, body: quotationBody({ clientName: quotation.clientName, quotation: [line({ price: 150 })] }) });
+
+    const history = (await call("GET", `quotations/${quotation.id}/history`, { token: viewer.token })).json.data;
+    assert.deepEqual(history.revisions.map((r: { revisionNumber: number }) => r.revisionNumber), [3, 2, 1]);
+    assert.deepEqual(history.revisions.map((r: { grandTotal: number }) => r.grandTotal), [1500, 1200, 1000]);
+    const revision = (await call("GET", `quotations/${quotation.id}/revisions/2`, { token: viewer.token })).json.data;
+    assert.equal(revision.snapshot.grandTotal, 1200);
+    assert.equal((await call("GET", `quotations/${quotation.id}/revisions/99`, { token: viewer.token })).status, 404);
+    assert.equal((await call("GET", `quotations/${quotation.id}/history`, { token: other.accessToken })).status, 404);
+
+    const invoice = await call("POST", "invoices", {
+      token: accountant.token,
+      body: { quotationId: quotation.id, items: [line({ price: 150 })] },
+    });
+    assert.equal(invoice.status, 201, JSON.stringify(invoice.json));
+    const converted = (await call("GET", `quotations/${quotation.id}`, { token: owner.accessToken })).json.data;
+    assert.equal(converted.status, "CONVERTED");
+    assert.ok(converted.convertedAt);
+    assert.equal((await call("PUT", `quotations/${quotation.id}`, { token: owner.accessToken, body: quotationBody({ clientName: quotation.clientName }) })).status, 409);
+    const after = (await call("GET", `quotations/${quotation.id}/history`, { token: owner.accessToken })).json.data;
+    assert.ok(after.events.some((e: { eventType: string }) => e.eventType === "CONVERTED_TO_INVOICE"));
+  });
+});

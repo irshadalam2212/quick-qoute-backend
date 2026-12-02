@@ -170,6 +170,21 @@ export const inviteRateLimit = createRateLimit({
   limitMessage: "Too many invitation attempts. Try again later.",
 });
 
+// Customer-facing share links: opening is cheap, answering should be rare.
+export const publicViewRateLimit = createRateLimit({
+  name: "public-view",
+  windowMs: 10 * 60 * 1000,
+  maxAttempts: 120,
+  limitMessage: "Too many requests. Try again in a few minutes.",
+});
+
+export const publicRespondRateLimit = createRateLimit({
+  name: "public-respond",
+  windowMs: 60 * 60 * 1000,
+  maxAttempts: 20,
+  limitMessage: "Too many responses from this address. Try again later.",
+});
+
 export const refreshRateLimit = createRateLimit({
   name: "refresh",
   windowMs: 15 * 60 * 1000,

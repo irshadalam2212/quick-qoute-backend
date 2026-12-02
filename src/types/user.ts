@@ -21,6 +21,13 @@ export interface SafeUser {
   address: string | null;
   logo: string | null;
   signature: string | null;
+  /** Default quotation terms and validity, bank details printed on documents. */
+  defaultTerms: string | null;
+  quotationValidityDays: number;
+  bankAccountName: string | null;
+  bankName: string | null;
+  bankAccountNumber: string | null;
+  bankIfsc: string | null;
   createdAt: Date;
   updatedAt: Date;
 }

@@ -5,6 +5,7 @@ import { prepareLineItems, toInvoiceRows } from "../utils/lineitems.js";
 import { computeTotals } from "../utils/money.js";
 import { resolveParties } from "../utils/parties.js";
 import { invoiceRepository } from "../repositories/invoice.repository.js";
+import { quotationRepository } from "../repositories/quotation.repository.js";
 
 const isUniqueViolation = (error: unknown) =>
   error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002";
@@ -59,7 +60,9 @@ export const invoiceService = {
         items: { createMany: { data: toInvoiceRows(lines) } },
       };
       try {
-        return await invoiceRepository.create(data);
+        const invoice = await invoiceRepository.create(data);
+        if (quotation) await quotationRepository.markConverted(quotation.id, organizationId, userId);
+        return invoice;
       } catch (error) {
         if (!isUniqueViolation(error) || attempt >= 8) throw error;
       }

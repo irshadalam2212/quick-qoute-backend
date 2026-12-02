@@ -50,6 +50,12 @@ export interface UpdateProfileBody {
   address?: string;
   logo?: string;
   signature?: string;
+  defaultTerms?: string;
+  quotationValidityDays?: string | number;
+  bankAccountName?: string;
+  bankName?: string;
+  bankAccountNumber?: string;
+  bankIfsc?: string;
 }
 
 export interface CreateCategoryBody {
@@ -83,6 +89,10 @@ export interface QuotationBody {
   projectName?: string;
   address: string;
   instructions?: string;
+  /** Terms printed on this quotation; defaults to the workspace's default terms. */
+  terms?: string | null;
+  /** Last day the prices hold (YYYY-MM-DD); defaults to issue date + the workspace validity. */
+  validUntil?: string | null;
   quotation: LineItemInput[];
   subtotal: number;
   taxRate?: number;

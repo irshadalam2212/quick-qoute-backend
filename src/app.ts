@@ -15,6 +15,7 @@ import dashboardRouter from "./routes/dashboard.routes.js";
 import unitRouter from "./routes/unit.routes.js";
 import aiRouter from "./routes/ai.routes.js";
 import memberRouter from "./routes/member.routes.js";
+import publicRouter from "./routes/public.routes.js";
 import { customerRouter, projectRouter } from "./routes/party.routes.js";
 import categoryRouter from "./routes/category.routes.js";
 import paymentRouter from "./routes/payment.routes.js";
@@ -56,6 +57,9 @@ app.use((req, _res, next) => {
 app.use("/api/v1/healthcheck", healthCheckRouter);
 app.use("/api/v1/uom", unitRouter);
 app.use("/api/v1/categories", categoryRouter);
+
+// Customer-facing share links (secured by an unguessable token, not a login)
+app.use("/api/v1/public", publicRouter);
 
 // Authenticated routes
 app.use("/api/v1/auth", authRouter);

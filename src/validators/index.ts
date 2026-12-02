@@ -99,9 +99,28 @@ const userLoginValidator = (): ValidationChain[] => {
   ];
 };
 
+const IFSC_PATTERN = /^[A-Z]{4}0[A-Z0-9]{6}$/;
+
+// Printed on quotations and invoices; only editable together with the company profile.
+const documentSettingsRules = (): ValidationChain[] => [
+  optionalField("defaultTerms").isLength({ max: 5000 }).withMessage("Terms must be at most 5000 characters"),
+  optionalField("quotationValidityDays")
+    .isInt({ min: 1, max: 365 })
+    .withMessage("Quotation validity must be between 1 and 365 days"),
+  optionalField("bankAccountName").isLength({ max: VARCHAR_MAX }).withMessage("Account name is too long"),
+  optionalField("bankName").isLength({ max: VARCHAR_MAX }).withMessage("Bank name is too long"),
+  optionalField("bankAccountNumber")
+    .isLength({ min: 6, max: 34 })
+    .withMessage("Account number must be 6 to 34 characters")
+    .matches(/^[A-Za-z0-9 -]+$/)
+    .withMessage("Account number can only contain letters, digits, spaces and dashes"),
+  optionalField("bankIfsc").toUpperCase().matches(IFSC_PATTERN).withMessage("IFSC code is not valid"),
+];
+
 const profileUpdateValidator = (): ValidationChain[] => [
   nameRule(),
   ...companyProfileRules(),
+  ...documentSettingsRules(),
 ];
 
 
@@ -218,6 +237,8 @@ const quotationValidator = (): ValidationChain[] => [
   optionalString("quotationNo", 50),
   optionalString("projectName", 191),
   optionalString("instructions", 5000),
+  optionalString("terms", 5000),
+  body("validUntil").optional({ values: "falsy" }).isISO8601().withMessage("validUntil must be a valid date"),
   body("date").optional({ values: "falsy" }).isISO8601().withMessage("date must be a valid date"),
   body("status").optional({ values: "falsy" }).isIn(QUOTATION_STATUSES).withMessage("status is not valid"),
   ...lineItemRules("quotation"),
@@ -367,7 +388,32 @@ const projectValidator = (partial: boolean): ValidationChain[] => [
   body("isActive").optional().isBoolean().withMessage("isActive must be true or false").toBoolean(),
 ];
 
+const STATUS_CHOICES = ["DRAFT", "SENT", "ACCEPTED", "REJECTED", "CANCELLED"];
+
+const statusChangeValidator = (): ValidationChain[] => [
+  body("status").isIn(STATUS_CHOICES).withMessage(`status must be one of ${STATUS_CHOICES.join(", ")}`),
+  optionalString("note", 1000),
+];
+
+const shareTokenParam = (): ValidationChain =>
+  param("token").isString().isLength({ min: 20, max: 200 }).withMessage("Link is not valid");
+
+const customerResponseValidator = (): ValidationChain[] => [
+  body("response").isIn(["ACCEPTED", "REJECTED"]).withMessage("response must be ACCEPTED or REJECTED"),
+  body("name")
+    .isString()
+    .withMessage("Enter your name")
+    .bail()
+    .trim()
+    .isLength({ min: 2, max: 100 })
+    .withMessage("Enter your name (2 to 100 characters)"),
+  optionalString("note", 1000),
+];
+
 export {
+  statusChangeValidator,
+  shareTokenParam,
+  customerResponseValidator,
   customerValidator,
   projectValidator,
   memberUpdateValidator,
