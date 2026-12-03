@@ -3,10 +3,19 @@ import "dotenv/config";
 
 import app from "./app.js";
 import prisma from "./lib/prisma.js";
+import { connectWithRetry } from "./lib/db-health.js";
 import { env } from "./config/env.js";
 import { closeLoginRateLimitRedis } from "./middleware/login-rate-limit.middleware.js";
 
 const PORT = env.PORT;
+
+// Fail fast, with a clear message, if the database is unreachable at startup.
+try {
+  await connectWithRetry();
+} catch (error) {
+  console.error(error instanceof Error ? error.message : error);
+  process.exit(1);
+}
 
 const server = app.listen(PORT, () => {
   console.log(`🚀 Server running at http://localhost:${PORT}`);

@@ -20,18 +20,28 @@ const createdOrgIds = new Set<number>();
 interface Result {
   status: number;
   json: any;
+  /** Raw Set-Cookie header values. */
+  setCookies: string[];
+}
+
+/** Pulls the refresh token cookie (value and attributes) out of a response. */
+const refreshCookie = (result: Result) => {
+  const raw = result.setCookies.find((cookie) => cookie.startsWith("refreshToken=") && !cookie.startsWith("refreshToken=;"));
+  return raw ? { raw, value: raw.split(";")[0]!.slice("refreshToken=".length) } : null;
 }
 
 const call = async (
   method: string,
   path: string,
-  options: { token?: string; body?: unknown; form?: FormData } = {},
+  options: { token?: string; body?: unknown; form?: FormData; cookie?: string; origin?: string } = {},
 ): Promise<Result> => {
   const res = await fetch(`${BASE}/${path}`, {
     method,
     headers: {
       ...(options.body !== undefined ? { "Content-Type": "application/json" } : {}),
       ...(options.token ? { Authorization: `Bearer ${options.token}` } : {}),
+      ...(options.cookie ? { Cookie: options.cookie } : {}),
+      ...(options.origin ? { Origin: options.origin } : {}),
     },
     body: options.form ?? (options.body !== undefined ? JSON.stringify(options.body) : undefined),
   });
@@ -41,7 +51,7 @@ const call = async (
   } catch {
     // empty body
   }
-  return { status: res.status, json };
+  return { status: res.status, json, setCookies: res.headers.getSetCookie() };
 };
 
 const decode = (jwt: string) => JSON.parse(Buffer.from(jwt.split(".")[1]!, "base64url").toString());
@@ -61,10 +71,11 @@ const registerAndLogin = async (tag: string) => {
     password: PASSWORD,
     companyName: `QQTEST ${tag} ${stamp}`,
   });
-  const login = await call("POST", "auth/login", { body: { email, password: PASSWORD } });
-  assert.equal(login.status, 200, JSON.stringify(login.json));
-  track(login.json.data.accessToken);
-  return { email, ...login.json.data } as { email: string; accessToken: string; refreshToken: string };
+  // Service-level login: the HTTP login route is covered by the cookie test below, and
+  // going through it here would use up the per-IP login limit.
+  const session = await authService.login(email, PASSWORD);
+  track(session.accessToken);
+  return { email, accessToken: session.accessToken, refreshCookie: session.refreshToken };
 };
 
 /** Invites `email` with `role` as `inviter` and accepts the invitation. */
@@ -151,7 +162,7 @@ describe("tenant isolation", () => {
 });
 
 describe("roles and team management", () => {
-  let owner: { accessToken: string; refreshToken: string };
+  let owner: { accessToken: string };
   let admin: { token: string; userId: number };
   let estimator: { token: string; userId: number };
   let accountant: { token: string; userId: number };
@@ -334,14 +345,89 @@ describe("financial correctness", () => {
 });
 
 describe("sessions", () => {
-  it("rotates refresh tokens and rejects replays", async () => {
+  it("keeps the refresh token in an HttpOnly cookie, never in the response body", async () => {
+    const email = `qqtest-cookie-${stamp}@example.invalid`;
+    await authService.register({ name: "QQTEST cookie", email, password: PASSWORD, companyName: `QQTEST cookie ${stamp}` });
+    const login = await call("POST", "auth/login", { body: { email, password: PASSWORD } });
+    assert.equal(login.status, 200);
+    track(login.json.data.accessToken);
+
+    // The body carries only the short-lived access token.
+    assert.deepEqual(Object.keys(login.json.data), ["accessToken"]);
+    const cookie = refreshCookie(login);
+    assert.ok(cookie, "refresh cookie was not set");
+    assert.match(cookie.raw, /HttpOnly/i);
+    assert.match(cookie.raw, /Path=\/api\/v1\/auth/);
+    assert.match(cookie.raw, /SameSite=Lax/i);
+    assert.match(cookie.raw, /Expires=/i);
+    // No access-token cookie any more: it would be sent automatically on every request.
+    assert.ok(!login.setCookies.some((c) => c.startsWith("accessToken=") && !c.startsWith("accessToken=;")));
+    assert.equal(login.json.data.refreshToken, undefined);
+  });
+
+  it("only accepts the access token from the Authorization header", async () => {
+    const user = await registerAndLogin("bearer");
+    assert.equal((await call("GET", "profile", { cookie: `accessToken=${user.accessToken}` })).status, 401);
+    assert.equal((await call("GET", "profile", { token: user.accessToken })).status, 200);
+  });
+
+  it("rotates the refresh cookie and rejects replays", async () => {
     const user = await registerAndLogin("session");
-    const refreshed = await call("POST", "auth/refresh-token", { body: { refreshToken: user.refreshToken } });
-    assert.equal(refreshed.status, 200);
-    assert.equal((await call("POST", "auth/refresh-token", { body: { refreshToken: user.refreshToken } })).status, 401);
-    // Access and refresh tokens are not interchangeable.
-    assert.equal((await call("GET", "profile", { token: user.refreshToken })).status, 401);
-    assert.equal((await call("POST", "auth/refresh-token", { body: { refreshToken: user.accessToken } })).status, 401);
+    const refreshed = await call("POST", "auth/refresh-token", { cookie: `refreshToken=${user.refreshCookie}` });
+    assert.equal(refreshed.status, 200, JSON.stringify(refreshed.json));
+    assert.ok(refreshed.json.data.accessToken);
+    const next = refreshCookie(refreshed);
+    assert.ok(next && next.value !== user.refreshCookie, "refresh cookie was not rotated");
+    assert.equal((await call("GET", "profile", { token: refreshed.json.data.accessToken })).status, 200);
+
+    // The old cookie is dead (and the response tells the browser to drop it).
+    const replay = await call("POST", "auth/refresh-token", { cookie: `refreshToken=${user.refreshCookie}` });
+    assert.equal(replay.status, 401);
+    assert.ok(replay.setCookies.some((c) => c.startsWith("refreshToken=;")), "rejected cookie was not cleared");
+    // The new one still works.
+    assert.equal((await call("POST", "auth/refresh-token", { cookie: `refreshToken=${next.value}` })).status, 200);
+  });
+
+  it("does not accept tokens from the body and keeps token types separate", async () => {
+    const user = await registerAndLogin("types");
+    assert.equal((await call("POST", "auth/refresh-token", { body: { refreshToken: user.refreshCookie } })).status, 401);
+    assert.equal((await call("POST", "auth/refresh-token")).status, 401);
+    assert.equal((await call("GET", "profile", { token: user.refreshCookie })).status, 401);
+    assert.equal((await call("POST", "auth/refresh-token", { cookie: `refreshToken=${user.accessToken}` })).status, 401);
+  });
+
+  it("refuses cookie requests from other websites", async () => {
+    const user = await registerAndLogin("origin");
+    const cookie = `refreshToken=${user.refreshCookie}`;
+    const evil = await call("POST", "auth/refresh-token", { cookie, origin: "https://evil.example" });
+    assert.equal(evil.status, 403);
+    assert.equal((await call("POST", "auth/logout", { token: user.accessToken, cookie, origin: "https://evil.example" })).status, 403);
+    // The blocked attempt must not have rotated or revoked anything.
+    assert.equal((await call("POST", "auth/refresh-token", { cookie, origin: "http://localhost:4000" })).status, 200);
+  });
+
+  it("logout revokes the session and clears the cookie", async () => {
+    const user = await registerAndLogin("logout");
+    const cookie = `refreshToken=${user.refreshCookie}`;
+    const out = await call("POST", "auth/logout", { token: user.accessToken, cookie });
+    assert.equal(out.status, 200);
+    assert.ok(out.setCookies.some((c) => c.startsWith("refreshToken=;")));
+    assert.equal((await call("POST", "auth/refresh-token", { cookie })).status, 401);
+  });
+
+  it("lets concurrent refreshes with one cookie succeed only once", async () => {
+    const user = await registerAndLogin("race");
+    const cookie = `refreshToken=${user.refreshCookie}`;
+    const results = await Promise.all([1, 2, 3].map(() => call("POST", "auth/refresh-token", { cookie })));
+    assert.equal(results.filter((r) => r.status === 200).length, 1, results.map((r) => r.status).join(","));
+  });
+
+  it("reports health: liveness, and readiness with database and Redis status", async () => {
+    assert.equal((await call("GET", "healthcheck")).status, 200);
+    const ready = await call("GET", "healthcheck/ready");
+    assert.equal(ready.status, 200, JSON.stringify(ready.json));
+    assert.equal(ready.json.data.database, "ok");
+    assert.ok(["ok", "unavailable", "not_configured"].includes(ready.json.data.redis));
   });
 
   it("gives each guest an isolated workspace", async () => {

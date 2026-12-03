@@ -30,9 +30,21 @@ const list = (value: string | undefined, fallback: string[]): string[] => {
   return items.length ? items : fallback;
 };
 
+type SameSite = "lax" | "strict" | "none";
+const sameSiteValue = process.env.COOKIE_SAMESITE?.toLowerCase();
+// The SPA and API are usually on different sites in production, which needs SameSite=None
+// (always with Secure). Locally both run on localhost, where Lax is enough.
+const COOKIE_SAMESITE: SameSite =
+  sameSiteValue === "lax" || sameSiteValue === "strict" || sameSiteValue === "none"
+    ? sameSiteValue
+    : IS_PRODUCTION
+      ? "none"
+      : "lax";
+
 export const env = {
   NODE_ENV,
   IS_PRODUCTION,
+  COOKIE_SAMESITE,
   PORT: Number(process.env.PORT) || 4321,
   REDIS_URL: process.env.REDIS_URL,
 

@@ -29,8 +29,18 @@ const fromPrismaError = (
   }
 };
 
+// Connection-level Prisma errors: the database is down, restarting or out of connections.
+const DB_UNAVAILABLE_CODES = new Set(["P1001", "P1002", "P1008", "P1017", "P2024"]);
+
 const toApiError = (error: unknown): ApiError => {
   if (error instanceof ApiError) return error;
+
+  if (
+    error instanceof Prisma.PrismaClientInitializationError ||
+    (error instanceof Prisma.PrismaClientKnownRequestError && DB_UNAVAILABLE_CODES.has(error.code))
+  ) {
+    return new ApiError(503, "The service is temporarily unavailable. Please try again shortly.");
+  }
 
   if (error instanceof multer.MulterError) {
     const status = error.code === "LIMIT_FILE_SIZE" ? 413 : 400;

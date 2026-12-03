@@ -201,6 +201,19 @@ export const aiRateLimit = createRateLimit({
   keyFn: (req) => (req.user ? String(req.user.id) : undefined),
 });
 
+/** Used by the readiness check: "not_configured", "ok" or "unavailable". */
+export const pingRedis = async (): Promise<"not_configured" | "ok" | "unavailable"> => {
+  if (!redis) return "not_configured";
+  try {
+    await ensureRedisConnected();
+    await redis.ping();
+    redisRetryAt = 0;
+    return "ok";
+  } catch {
+    return "unavailable";
+  }
+};
+
 export const closeLoginRateLimitRedis = async (): Promise<void> => {
   if (redis?.isOpen) await redis.quit();
 };

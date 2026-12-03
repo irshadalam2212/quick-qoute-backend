@@ -3,6 +3,7 @@ import { ApiError } from "../utils/apierror.js";
 import { isTokenError, verifyAccessToken } from "../utils/jwt.js";
 import { authRepository } from "../repositories/auth.repository.js";
 import { getAuthUser } from "../utils/auth.js";
+import { env } from "../config/env.js";
 import type { SafeUser } from "../types/user.js";
 import { can, type Permission } from "../utils/permissions.js";
 
@@ -17,14 +18,26 @@ export const requirePermission = (permission: Permission) =>
     next();
   });
 
-/** Authorization header wins over the cookie so a stale cookie cannot break a valid bearer token. */
-const readToken = (req: {
-  header(name: string): string | undefined;
-  cookies?: Record<string, string | undefined>;
-}): string | undefined => {
+/**
+ * Access tokens are accepted from the Authorization header only. A cookie-based access
+ * token would be sent automatically by browsers, which opens the API to CSRF.
+ */
+const readToken = (req: { header(name: string): string | undefined }): string | undefined => {
   const match = /^Bearer\s+(.+)$/i.exec(req.header("Authorization")?.trim() ?? "");
-  return match?.[1] || req.cookies?.accessToken || undefined;
+  return match?.[1] || undefined;
 };
+
+/**
+ * Cookie-authenticated routes (refresh, logout) must come from one of our own origins, so
+ * another website cannot make a visitor's browser rotate or revoke their session.
+ */
+export const requireTrustedOrigin = asyncHandler(async (req, _res, next) => {
+  const origin = req.header("Origin");
+  if (origin && !env.CORS_ORIGINS.includes(origin)) {
+    throw new ApiError(403, "Request origin is not allowed.");
+  }
+  next();
+});
 
 export const verifyJWT = asyncHandler(async (req, _res, next) => {
   const token = readToken(req);

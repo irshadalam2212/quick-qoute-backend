@@ -4,6 +4,7 @@ import { ApiResponse } from "../utils/apiresponse.js";
 import { asyncHandler } from "../utils/asynchandler.js";
 import { getAuthUser } from "../utils/auth.js";
 import { memberService } from "../services/member.service.js";
+import { sendSession } from "./auth.controller.js";
 
 export const listMembers = asyncHandler(async (req, res) => {
   const members = await memberService.list(getAuthUser(req).organizationId);
@@ -61,5 +62,5 @@ export const acceptInvitation = asyncHandler<
     req.body.password,
     req.ip,
   );
-  return res.status(201).json(new ApiResponse(201, session, "Invitation accepted"));
+  return sendSession(res, 201, session, "Invitation accepted");
 });

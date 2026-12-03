@@ -17,7 +17,7 @@ import {
   acceptInvitation,
   previewInvitation,
 } from "../controllers/member.controller.js";
-import { verifyJWT } from "../middleware/auth.middleware.js";
+import { requireTrustedOrigin, verifyJWT } from "../middleware/auth.middleware.js";
 import {
   registerUpload,
   requireMultipart,
@@ -62,10 +62,10 @@ router
   .route("/accept-invitation")
   .post(inviteRateLimit, acceptInvitationValidator(), validate, acceptInvitation);
 router.route("/guest-login").post(guestRateLimit, guestLogin);
-router.route("/refresh-token").post(refreshRateLimit, refreshAccessToken);
+router.route("/refresh-token").post(requireTrustedOrigin, refreshRateLimit, refreshAccessToken);
 
 //secure auth routes
-router.route("/logout").post(verifyJWT, logout);
+router.route("/logout").post(requireTrustedOrigin, verifyJWT, logout);
 
 export default router;
 
