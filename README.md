@@ -21,6 +21,7 @@ npm run dev                 # http://localhost:4321 (or PORT)
 | `npm run typecheck` | TypeScript check (source, tests and scripts) |
 | `npm test` / `npm run test:unit` | Unit tests (no database needed) |
 | `npm run test:integration` | Integration tests against `DATABASE_URL` (see Tests) |
+| `npm run smoke -- <api url>` | Post-deploy check of a running API (see Smoke test) |
 | `npm run migrate` | `prisma migrate deploy` |
 | `npm run platform-admin -- <list \| grant EMAIL \| revoke EMAIL>` | Manage platform admins (see below) |
 
@@ -91,6 +92,32 @@ Login (10 per 15 min, per IP and per email), registration, guest login, token re
 
 - `npm run test:integration` boots the real app and uses whatever `DATABASE_URL` points to. It creates throwaway accounts named `qqtest-*@example.invalid` and deletes them afterwards, but **point it at a development or dedicated test database, never production**. The database must already be migrated and seeded.
 - GitHub Actions (`.github/workflows/backend-ci.yml`) runs type check, unit tests and build, then the integration tests against a MySQL service container.
+- The same applies to `npm run dev`: the local server writes to whatever `DATABASE_URL` points to. Use a separate development database rather than the one production uses, so testing never touches real customers' data.
+
+## Smoke test after a deploy
+
+`npm run smoke` checks a running API end to end. Run it right after every deploy:
+
+```bash
+npm run smoke -- https://api.example.com/api/v1 --origin https://app.example.com
+```
+
+The first argument is the API base URL (including `/api/v1`). `--origin` is optional: it is your frontend's origin, and it adds a CORS check and sends that origin on cookie requests, as a browser would. The command exits with a non-zero code if any check fails, so it can also run in a deploy pipeline.
+
+What it checks (about 30 checks):
+
+- **Health:** liveness, and readiness (database up; it reports whether Redis is `degraded`).
+- **Cookies:** the refresh cookie is `HttpOnly` and scoped to `/api/v1/auth`; on HTTPS it is also `Secure` with `SameSite=None`. There is no access-token cookie, and the refresh token never appears in a response body.
+- **Tokens:** the access token works only as a Bearer header, the refresh cookie issues a new token and is rotated, and replaying the old cookie is rejected.
+- **Quotations:** a quotation is created with deliberately wrong totals, and the server must recalculate them (12.5 x 80 + 500 = 1500).
+- **Customer link:** creating a share link, opening it without signing in, accepting it as a customer, refusing a second answer, and the quotation being locked from edits.
+- **Guards:** workspace users cannot reach `/platform`, a request from an unknown origin cannot use the refresh cookie, and logout clears the cookie.
+
+How it stays safe to run against production:
+
+- It aborts before writing anything if the server has no `/healthcheck/ready`, which means an older version. Deploy the current code first.
+- It never registers real accounts. All test data goes into a throwaway **guest workspace** (the "Continue as guest" demo), which the server deletes after 7 days.
+- It needs the database to be migrated and seeded (`npm run migrate` and `npm run seed`), and it is rate limited like any client (guest sessions: 10 per hour per IP).
 
 ## Deployment checklist
 
@@ -101,3 +128,4 @@ Login (10 per 15 min, per IP and per email), registration, guest login, token re
 5. Point your platform's health check at `/api/v1/healthcheck/ready`.
 6. Tune the database pool in `DATABASE_URL` (for example `?connection_limit=10&pool_timeout=20`).
 7. Create the first platform admin with `npm run platform-admin -- grant ...`.
+8. Run `npm run smoke -- <api url> --origin <frontend origin>` and confirm every check passes.
