@@ -64,6 +64,8 @@ export const shareService = {
     const share = await shareRepository.findByHash(hashToken(token));
     if (!share) throw new ApiError(404, GONE);
     if (share.expiresAt && share.expiresAt.getTime() <= Date.now()) throw new ApiError(410, GONE);
+    // A suspended workspace must not keep serving customer links.
+    if (share.quotation.organization.status !== "ACTIVE") throw new ApiError(410, GONE);
     if (await shareRepository.editedSince(share.quotationId, share.createdAt))
       throw new ApiError(410, "This quotation was revised after it was sent. Ask the sender for the latest link.");
     return share;

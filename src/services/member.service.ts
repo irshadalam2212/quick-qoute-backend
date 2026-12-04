@@ -11,9 +11,8 @@ import { authService } from "./auth.service.js";
 const INVITE_DAYS = 7;
 const hashToken = (token: string) => createHash("sha256").update(token).digest("hex");
 
-/** Only owners (and platform support) may grant or change the admin role. */
-const canTouchAdmins = (actor: SafeUser) =>
-  actor.membershipRole === "OWNER" || actor.platformRole === "SUPPORT_ADMIN";
+/** Only the workspace owner may grant or change the admin role. */
+const canTouchAdmins = (actor: SafeUser) => actor.membershipRole === "OWNER";
 
 const isGuestEmail = (email: string) =>
   email === "guest@quickquote.local" || email.endsWith("@guest.quickquote.local");

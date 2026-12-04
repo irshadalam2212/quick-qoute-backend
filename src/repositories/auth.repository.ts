@@ -17,13 +17,8 @@ type AuthUserRecord = Prisma.UserGetPayload<{
   include: typeof authUserInclude;
 }>;
 
-const legacyRole = (
-  role: MembershipRole,
-  platformRole: AuthUserRecord["platformRole"],
-): SafeUser["role"] =>
-  role === "OWNER" || role === "ADMIN" || platformRole === "SUPPORT_ADMIN"
-    ? "ADMIN"
-    : "USER";
+const legacyRole = (role: MembershipRole): SafeUser["role"] =>
+  role === "OWNER" || role === "ADMIN" ? "ADMIN" : "USER";
 
 const toSafeUser = (
   user: AuthUserRecord,
@@ -45,7 +40,7 @@ const toSafeUser = (
     status: user.status,
     organizationId: membership.organizationId,
     membershipRole: membership.role,
-    role: legacyRole(membership.role, user.platformRole),
+    role: legacyRole(membership.role),
     companyName: settings?.companyName ?? settings?.legalName ?? membership.organization.name,
     mobileNumber: settings?.phone ?? null,
     alternateMobile: settings?.alternatePhone ?? null,
@@ -254,7 +249,7 @@ export const authRepository = {
       mobileNumber: organization.settings?.phone ?? null,
       alternateMobile: organization.settings?.alternatePhone ?? null,
       logo: organization.settings?.logoUrl ?? null,
-      role: legacyRole(role, user.platformRole),
+      role: legacyRole(role),
       membershipRole: role,
       createdAt: user.createdAt,
     }));

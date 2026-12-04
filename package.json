@@ -18,7 +18,8 @@
     "migrate": "prisma migrate deploy",
     "test": "npm run test:unit",
     "test:unit": "node --import tsx --test \"tests/unit/*.test.ts\"",
-    "test:integration": "node --import tsx --test --test-concurrency=1 \"tests/integration/*.test.ts\""
+    "test:integration": "node --import tsx --test --test-concurrency=1 \"tests/integration/*.test.ts\"",
+    "platform-admin": "tsx scripts/platform-admin.ts"
   },
   "keywords": [],
   "author": "",

@@ -34,12 +34,18 @@ export const ROLE_PERMISSIONS: Record<MembershipRole, readonly Permission[]> = {
   VIEWER: [],
 };
 
+/**
+ * Workspace permissions come only from the member's role in that workspace. A platform
+ * admin gets no extra rights inside customer workspaces; their powers are the separate
+ * /platform routes, which deliberately never expose business content.
+ */
 export const can = (
-  user: Pick<SafeUser, "membershipRole" | "platformRole">,
+  user: Pick<SafeUser, "membershipRole">,
   permission: Permission,
-): boolean =>
-  user.platformRole === "SUPPORT_ADMIN" ||
-  ROLE_PERMISSIONS[user.membershipRole].includes(permission);
+): boolean => ROLE_PERMISSIONS[user.membershipRole].includes(permission);
+
+export const isPlatformAdmin = (user: Pick<SafeUser, "platformRole">): boolean =>
+  user.platformRole === "SUPPORT_ADMIN";
 
 /** Roles an invitation or role change may assign (ownership transfer is out of scope). */
 export const ASSIGNABLE_ROLES = ["ADMIN", "ESTIMATOR", "ACCOUNTANT", "VIEWER"] as const;

@@ -855,3 +855,182 @@ describe("document settings, share links and customer approval", () => {
     assert.ok(after.events.some((e: { eventType: string }) => e.eventType === "CONVERTED_TO_INVOICE"));
   });
 });
+
+describe("platform administration", () => {
+  let admin: { accessToken: string };
+  let adminOrgId: number;
+  let tenant: { accessToken: string };
+  let tenantOrgId: number;
+  let tenantViewer: { token: string; userId: number };
+  let tenantOwnerId: number;
+  let tenantEmail: string;
+  let quotationId: number;
+
+  before(async () => {
+    admin = await registerAndLogin("plat-admin");
+    adminOrgId = decode(admin.accessToken).organizationId;
+    // Granted directly in the database, exactly as the command-line tool does.
+    await prisma.user.update({ where: { id: decode(admin.accessToken).id }, data: { platformRole: "SUPPORT_ADMIN" } });
+
+    tenant = await registerAndLogin("plat-tenant");
+    tenantEmail = `qqtest-plat-tenant-${stamp}@example.invalid`;
+    tenantOrgId = decode(tenant.accessToken).organizationId;
+    tenantOwnerId = decode(tenant.accessToken).id;
+    tenantViewer = await joinAs(tenant.accessToken, "plat-viewer", "VIEWER");
+    const created = await call("POST", "quotations", {
+      token: tenant.accessToken,
+      body: quotationBody({ clientName: "Confidential Client Pvt Ltd", quotation: [line({ description: "Secret scope of work" })] }),
+    });
+    assert.equal(created.status, 201, JSON.stringify(created.json));
+    quotationId = (await call("GET", "quotations", { token: tenant.accessToken })).json.data[0].id;
+  });
+
+  it("is closed to everyone who is not a platform admin", async () => {
+    const paths: Array<[string, string]> = [
+      ["GET", "platform/stats"],
+      ["GET", "platform/organizations"],
+      ["GET", `platform/organizations/${tenantOrgId}`],
+      ["GET", "platform/audit"],
+    ];
+    for (const token of [tenant.accessToken, tenantViewer.token])
+      for (const [method, path] of paths) assert.equal((await call(method, path, { token })).status, 403, `${method} ${path}`);
+    assert.equal((await call("POST", `platform/organizations/${tenantOrgId}/suspend`, { token: tenant.accessToken, body: { reason: "trying it out" } })).status, 403);
+    assert.equal((await call("PATCH", `platform/users/${tenantViewer.userId}`, { token: tenant.accessToken, body: { status: "DISABLED", reason: "trying it out" } })).status, 403);
+    assert.equal((await call("GET", "platform/stats")).status, 401);
+  });
+
+  it("lists workspaces and shows usage numbers, never business content", async () => {
+    const stats = await call("GET", "platform/stats", { token: admin.accessToken });
+    assert.equal(stats.status, 200, JSON.stringify(stats.json));
+    assert.ok(stats.json.data.workspaces >= 2 && stats.json.data.quotations >= 1);
+
+    const list = await call("GET", "platform/organizations?q=plat-tenant", { token: admin.accessToken });
+    assert.equal(list.status, 200, JSON.stringify(list.json));
+    const row = list.json.data.items.find((o: { id: number }) => o.id === tenantOrgId);
+    assert.ok(row, "tenant workspace not listed");
+    assert.equal(row.counts.quotations, 1);
+    assert.equal(row.counts.members, 2);
+    assert.equal(row.owner.email, tenantEmail);
+    assert.equal(row.status, "ACTIVE");
+
+    // Privacy: operational numbers only. No customer names or line items anywhere in the responses.
+    const detail = await call("GET", `platform/organizations/${tenantOrgId}`, { token: admin.accessToken });
+    assert.equal(detail.status, 200);
+    const raw = JSON.stringify([list.json, detail.json]);
+    assert.ok(!raw.includes("Confidential Client") && !raw.includes("Secret scope"), "business content leaked to the platform view");
+    assert.ok(!raw.includes("passwordHash") && !raw.includes("refreshTokenHash"));
+
+    assert.equal(detail.json.data.counts.customers, 0);
+    assert.equal(detail.json.data.members.length, 2);
+    assert.ok(detail.json.data.lastActivityAt);
+    assert.deepEqual(detail.json.data.members.map((m: { role: string }) => m.role).sort(), ["OWNER", "VIEWER"]);
+
+    // Demo workspaces are hidden unless asked for.
+    const guest = await call("POST", "auth/guest-login");
+    track(guest.json.data.accessToken);
+    const guestOrg = decode(guest.json.data.accessToken).organizationId;
+    const hidden = await call("GET", "platform/organizations?limit=100", { token: admin.accessToken });
+    assert.ok(!hidden.json.data.items.some((o: { id: number }) => o.id === guestOrg));
+    const shown = await call("GET", "platform/organizations?includeGuests=true&limit=100", { token: admin.accessToken });
+    assert.equal(shown.json.data.items.find((o: { id: number }) => o.id === guestOrg)?.isGuest, true);
+    assert.equal((await call("GET", "platform/organizations?limit=1", { token: admin.accessToken })).json.data.items.length, 1);
+    assert.equal((await call("GET", "platform/organizations/99999999", { token: admin.accessToken })).status, 404);
+    assert.equal((await call("GET", "platform/organizations/abc", { token: admin.accessToken })).status, 422);
+  });
+
+  it("gives a platform admin no way into another workspace's records", async () => {
+    assert.equal((await call("GET", "quotations", { token: admin.accessToken })).json.data.length, 0);
+    assert.equal((await call("GET", `quotations/${quotationId}`, { token: admin.accessToken })).status, 404);
+    assert.equal((await call("GET", "members", { token: admin.accessToken })).json.data.every((m: { email: string }) => !m.email.includes("plat-tenant")), true);
+  });
+
+  it("suspends a workspace for a stated reason and locks everyone out at once", async () => {
+    const link = await call("POST", `quotations/${quotationId}/shares`, { token: tenant.accessToken });
+    assert.equal(link.status, 201);
+    assert.equal((await call("GET", `public/quotations/${link.json.data.token}`)).status, 200);
+    const session = await authService.login(tenantEmail, PASSWORD);
+
+    assert.equal((await call("POST", `platform/organizations/${tenantOrgId}/suspend`, { token: admin.accessToken, body: {} })).status, 422);
+    assert.equal((await call("POST", `platform/organizations/${tenantOrgId}/suspend`, { token: admin.accessToken, body: { reason: "abc" } })).status, 422);
+    const suspended = await call("POST", `platform/organizations/${tenantOrgId}/suspend`, {
+      token: admin.accessToken,
+      body: { reason: "Unpaid invoice, final notice sent" },
+    });
+    assert.equal(suspended.status, 200, JSON.stringify(suspended.json));
+    assert.equal(suspended.json.data.status, "SUSPENDED");
+
+    // Existing sessions stop working immediately, and nobody can start a new one.
+    assert.equal((await call("GET", "quotations", { token: tenant.accessToken })).status, 401);
+    assert.equal((await call("GET", "quotations", { token: tenantViewer.token })).status, 401);
+    assert.equal((await call("POST", "auth/refresh-token", { cookie: `refreshToken=${session.refreshToken}` })).status, 401);
+    await assert.rejects(() => authService.login(tenantEmail, PASSWORD), /organization/i);
+    // Customer links for the workspace go dark too.
+    assert.equal((await call("GET", `public/quotations/${link.json.data.token}`)).status, 410);
+
+    assert.equal((await call("POST", `platform/organizations/${tenantOrgId}/suspend`, { token: admin.accessToken, body: { reason: "again please" } })).status, 409);
+
+    const audit = await prisma.auditLog.findFirst({ where: { organizationId: tenantOrgId, action: "platform.organization_suspended" } });
+    assert.ok(audit, "suspension was not audited");
+    assert.equal(audit.actorUserId, decode(admin.accessToken).id);
+    assert.equal((audit.metadata as { reason: string }).reason, "Unpaid invoice, final notice sent");
+
+    const reactivated = await call("POST", `platform/organizations/${tenantOrgId}/reactivate`, {
+      token: admin.accessToken,
+      body: { reason: "Payment received" },
+    });
+    assert.equal(reactivated.status, 200, JSON.stringify(reactivated.json));
+    assert.equal(reactivated.json.data.status, "ACTIVE");
+    assert.equal((await call("POST", `platform/organizations/${tenantOrgId}/reactivate`, { token: admin.accessToken, body: { reason: "twice" } })).status, 409);
+    const back = await authService.login(tenantEmail, PASSWORD);
+    assert.equal((await call("GET", "quotations", { token: back.accessToken })).status, 200);
+    assert.equal((await call("GET", `public/quotations/${link.json.data.token}`)).status, 200);
+  });
+
+  it("protects platform admins from locking themselves out", async () => {
+    const own = await call("POST", `platform/organizations/${adminOrgId}/suspend`, { token: admin.accessToken, body: { reason: "should never work" } });
+    assert.equal(own.status, 409);
+    assert.equal((await call("GET", "quotations", { token: admin.accessToken })).status, 200);
+    assert.equal((await call("PATCH", `platform/users/${decode(admin.accessToken).id}`, { token: admin.accessToken, body: { status: "DISABLED", reason: "myself" } })).status, 400);
+  });
+
+  it("disables and re-enables one person's account, with an audit trail", async () => {
+    const patch = (status: string, reason = "Reported for misuse") =>
+      call("PATCH", `platform/users/${tenantViewer.userId}`, { token: admin.accessToken, body: { status, reason } });
+    assert.equal((await patch("BANNED")).status, 422);
+    assert.equal((await patch("DISABLED", "no")).status, 422);
+    assert.equal((await patch("DISABLED")).status, 200);
+    assert.equal((await call("GET", "quotations", { token: tenantViewer.token })).status, 401);
+    // The rest of the workspace is untouched.
+    assert.equal((await call("GET", "quotations", { token: tenant.accessToken })).status, 200);
+    assert.equal((await patch("DISABLED")).status, 409);
+    assert.equal((await patch("ACTIVE", "Resolved with the customer")).status, 200);
+    assert.equal((await call("GET", "quotations", { token: tenantViewer.token })).status, 200);
+    assert.equal((await call("PATCH", "platform/users/99999999", { token: admin.accessToken, body: { status: "DISABLED", reason: "does not exist" } })).status, 404);
+
+    const actions = (await prisma.auditLog.findMany({ where: { organizationId: tenantOrgId } })).map((e) => e.action);
+    assert.ok(actions.includes("platform.user_disabled") && actions.includes("platform.user_enabled"));
+  });
+
+  it("cannot change another platform admin, and the activity feed shows every action", async () => {
+    const second = await registerAndLogin("plat-admin2");
+    await prisma.user.update({ where: { id: decode(second.accessToken).id }, data: { platformRole: "SUPPORT_ADMIN" } });
+    const blocked = await call("PATCH", `platform/users/${decode(second.accessToken).id}`, { token: admin.accessToken, body: { status: "DISABLED", reason: "should be refused" } });
+    assert.equal(blocked.status, 403);
+    // Neither can a workspace that holds a platform admin be suspended.
+    const secondOrg = decode(second.accessToken).organizationId;
+    assert.equal((await call("POST", `platform/organizations/${secondOrg}/suspend`, { token: admin.accessToken, body: { reason: "should be refused" } })).status, 409);
+
+    const feed = await call("GET", "platform/audit?limit=50", { token: admin.accessToken });
+    assert.equal(feed.status, 200);
+    const actions = feed.json.data.rows.map((r: { action: string }) => r.action);
+    for (const expected of ["platform.organization_suspended", "platform.organization_reactivated", "platform.user_disabled", "platform.user_enabled"])
+      assert.ok(actions.includes(expected), expected);
+    assert.ok(feed.json.data.rows.every((r: { actor: { email: string } | null }) => r.actor?.email));
+    assert.ok(tenantOwnerId > 0);
+  });
+
+  it("stops treating a revoked platform admin as one immediately", async () => {
+    await prisma.user.update({ where: { id: decode(admin.accessToken).id }, data: { platformRole: "NONE" } });
+    assert.equal((await call("GET", "platform/stats", { token: admin.accessToken })).status, 403);
+  });
+});

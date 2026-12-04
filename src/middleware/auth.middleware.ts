@@ -5,7 +5,7 @@ import { authRepository } from "../repositories/auth.repository.js";
 import { getAuthUser } from "../utils/auth.js";
 import { env } from "../config/env.js";
 import type { SafeUser } from "../types/user.js";
-import { can, type Permission } from "../utils/permissions.js";
+import { can, isPlatformAdmin, type Permission } from "../utils/permissions.js";
 
 export const isOrgAdmin = (user: SafeUser): boolean => can(user, "members:manage");
 
@@ -17,6 +17,17 @@ export const requirePermission = (permission: Permission) =>
     }
     next();
   });
+
+/**
+ * Platform routes (managing workspaces and accounts) are for platform admins only. This is
+ * a different thing from a workspace admin, who manages one business.
+ */
+export const requirePlatformAdmin = asyncHandler(async (req, _res, next) => {
+  if (!isPlatformAdmin(getAuthUser(req))) {
+    throw new ApiError(403, "This area is for platform administrators.");
+  }
+  next();
+});
 
 /**
  * Access tokens are accepted from the Authorization header only. A cookie-based access

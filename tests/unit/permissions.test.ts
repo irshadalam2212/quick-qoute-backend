@@ -1,11 +1,8 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { can, ROLE_PERMISSIONS } from "../../src/utils/permissions.js";
+import { can, isPlatformAdmin, ROLE_PERMISSIONS } from "../../src/utils/permissions.js";
 
-const member = (membershipRole: Parameters<typeof can>[0]["membershipRole"]) => ({
-  membershipRole,
-  platformRole: "NONE" as const,
-});
+const member = (membershipRole: Parameters<typeof can>[0]["membershipRole"]) => ({ membershipRole });
 
 describe("role permission matrix", () => {
   it("lets owners and admins do everything", () => {
@@ -32,7 +29,14 @@ describe("role permission matrix", () => {
     assert.deepEqual(ROLE_PERMISSIONS.VIEWER, []);
   });
 
-  it("treats platform support as unrestricted inside its own workspace", () => {
-    assert.equal(can({ membershipRole: "VIEWER", platformRole: "SUPPORT_ADMIN" }, "members:manage"), true);
+  it("gives platform admins no extra rights inside a workspace", () => {
+    // Only the member's role counts; platform powers live in the separate /platform routes.
+    assert.equal(can({ membershipRole: "VIEWER" }, "members:manage"), false);
+    assert.equal(can({ membershipRole: "VIEWER" }, "quotation:write"), false);
+  });
+
+  it("recognises platform admins separately from workspace roles", () => {
+    assert.equal(isPlatformAdmin({ platformRole: "SUPPORT_ADMIN" }), true);
+    assert.equal(isPlatformAdmin({ platformRole: "NONE" }), false);
   });
 });

@@ -410,7 +410,24 @@ const customerResponseValidator = (): ValidationChain[] => [
   optionalString("note", 1000),
 ];
 
+const platformReasonValidator = (): ValidationChain[] => [
+  body("reason")
+    .isString()
+    .withMessage("A reason is required")
+    .bail()
+    .trim()
+    .isLength({ min: 5, max: 500 })
+    .withMessage("Give a reason of 5 to 500 characters"),
+];
+
+const platformUserStatusValidator = (): ValidationChain[] => [
+  body("status").isIn(["ACTIVE", "DISABLED"]).withMessage("status must be ACTIVE or DISABLED"),
+  ...platformReasonValidator(),
+];
+
 export {
+  platformReasonValidator,
+  platformUserStatusValidator,
   statusChangeValidator,
   shareTokenParam,
   customerResponseValidator,
