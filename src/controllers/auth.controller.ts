@@ -62,7 +62,7 @@ const refreshAccessToken = asyncHandler(async (req, res) => {
   const token = readRefreshCookie(req);
   if (!token) throw new ApiError(401, "Unauthorized access");
   try {
-    const session = await authService.refreshSession(token);
+    const session = await authService.refreshSession(token, req.ip);
     return sendSession(res, 200, session, "Access token refreshed");
   } catch (error) {
     // A rejected token is useless; drop it so the browser stops presenting it.

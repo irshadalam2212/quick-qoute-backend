@@ -157,6 +157,22 @@ export const authRepository = {
     });
   },
 
+  /** Stores the real token hash once the token (which embeds the session id) has been signed. */
+  setSessionToken(id: number, refreshTokenHash: string, expiresAt: Date) {
+    return prisma.authSession.update({ where: { id }, data: { refreshTokenHash, expiresAt } });
+  },
+
+  findSessionById(id: number) {
+    return prisma.authSession.findUnique({
+      where: { id },
+      select: { id: true, userId: true, organizationId: true, revokedAt: true, lastUsedAt: true, createdAt: true },
+    });
+  },
+
+  revokeSessionById(id: number) {
+    return prisma.authSession.updateMany({ where: { id, revokedAt: null }, data: { revokedAt: new Date() } });
+  },
+
   createSession(input: {
     userId: number;
     organizationId: number;

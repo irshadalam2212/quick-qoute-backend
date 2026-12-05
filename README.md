@@ -42,8 +42,12 @@ Never commit `.env`. It is git-ignored.
 
 - Login returns a short-lived **access token** in the response body. Clients send it as `Authorization: Bearer ...`. Cookies are **not** accepted for access, which rules out CSRF on normal API calls.
 - The **refresh token** is an `HttpOnly` cookie scoped to `/api/v1/auth`, never in a response body. `POST /auth/refresh-token` rotates it on every use; replaying an old one fails.
+- **Stolen-token detection:** each refresh token carries the id of its session. If a token that was already used is presented again more than 10 seconds after it was rotated, the whole session is ended (the real owner is signed out too) and an `auth.refresh_token_reuse` entry is written to the audit log. Within 10 seconds the replay is treated as two tabs racing: it is refused, but the session survives. Only that one session is affected, not the person's other devices.
 - `POST /auth/refresh-token` and `/auth/logout` reject browser requests from origins not in `CORS_ORIGIN`.
-- **Deployment caveat:** if the frontend and API are on different *sites* (for example `*.netlify.app` and `*.onrender.com`), the refresh cookie is a third-party cookie. Safari and strict-mode Firefox block those, so users get signed out on reload. Put both under one site (`app.example.com` and `api.example.com`) or proxy `/api/*` through the frontend host.
+- **Run frontend and API on one site.** If they are on different *sites* (for example `*.netlify.app` and `*.onrender.com`), the refresh cookie is a third-party cookie. Safari and strict-mode Firefox block those, so users get signed out on reload. Two ways to avoid it:
+  1. **Proxy through the frontend host (works with the URLs you already have).** The frontend repo ships a Netlify rule that forwards `/api/*` to this API. Build the frontend with `VITE_APP_API_QUICK_QUOTE_BASE_URL=/api/v1/` (set it in Netlify's environment), set `CORS_ORIGIN` to the Netlify origin, and `COOKIE_SAMESITE=lax`. The browser then talks only to the Netlify origin. Check which client IP this API receives behind the extra hop and adjust `TRUST_PROXY` so rate limits still see real visitors.
+  2. **Subdomains of one domain** (`app.example.com` and `api.example.com`). Set `CORS_ORIGIN` to the app origin.
+  Either way, verify the path real users take with `npm run smoke -- https://app.example.com/api/v1 --origin https://app.example.com`.
 - "Continue as guest" creates a private throwaway workspace per visitor. Stale ones are deleted after 7 days.
 
 ## Workspaces, roles and permissions

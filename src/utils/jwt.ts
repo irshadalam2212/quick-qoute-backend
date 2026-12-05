@@ -13,6 +13,8 @@ export interface AccessTokenPayload {
 export interface RefreshTokenPayload {
   id: number;
   organizationId: number;
+  /** The session this token belongs to; absent on tokens issued before reuse detection existed. */
+  sid?: number;
   /** Unix seconds; always present because refresh tokens are always signed with an expiry. */
   exp: number;
 }
@@ -50,8 +52,14 @@ export const generateAccessToken = (
 export const generateRefreshToken = (
   userId: number,
   organizationId: number,
+  sessionId?: number,
 ): string => {
-  const payload = { id: userId, organizationId, typ: "refresh" as TokenType };
+  const payload = {
+    id: userId,
+    organizationId,
+    ...(sessionId !== undefined && { sid: sessionId }),
+    typ: "refresh" as TokenType,
+  };
 
   // A random jti keeps tokens unique even when issued within the same second,
   // which the unique refreshTokenHash column relies on.

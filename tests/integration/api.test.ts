@@ -396,6 +396,50 @@ describe("sessions", () => {
     assert.equal((await call("POST", "auth/refresh-token", { cookie: `refreshToken=${user.accessToken}` })).status, 401);
   });
 
+  it("ends the session when an old refresh token is replayed after the grace period", async () => {
+    const user = await registerAndLogin("reuse");
+    const userId = decode(user.accessToken).id as number;
+    const orgId = decode(user.accessToken).organizationId as number;
+    const first = `refreshToken=${user.refreshCookie}`;
+
+    const rotated = await call("POST", "auth/refresh-token", { cookie: first });
+    assert.equal(rotated.status, 200);
+    const second = `refreshToken=${refreshCookie(rotated)!.value}`;
+
+    // Seconds later this looks like two tabs racing, so it is refused but the session survives.
+    assert.equal((await call("POST", "auth/refresh-token", { cookie: first })).status, 401);
+    const stillGood = await call("POST", "auth/refresh-token", { cookie: second });
+    assert.equal(stillGood.status, 200, "a replay inside the grace period must not end the real session");
+    const third = `refreshToken=${refreshCookie(stillGood)!.value}`;
+
+    // Much later the same replay means someone else holds an old copy: end the whole session.
+    await prisma.authSession.updateMany({ where: { userId }, data: { lastUsedAt: new Date(Date.now() - 60_000) } });
+    const replay = await call("POST", "auth/refresh-token", { cookie: first });
+    assert.equal(replay.status, 401);
+    assert.equal((await call("POST", "auth/refresh-token", { cookie: third })).status, 401, "the genuine holder is signed out too");
+
+    const audit = await prisma.auditLog.findFirst({ where: { organizationId: orgId, action: "auth.refresh_token_reuse" } });
+    assert.ok(audit, "the reuse was not audited");
+    assert.equal(audit.actorUserId, userId);
+  });
+
+  it("does not let one session's replay affect the same person's other sessions", async () => {
+    const email = `qqtest-multi-${stamp}@example.invalid`;
+    await authService.register({ name: "QQTEST multi", email, password: PASSWORD, companyName: `QQTEST multi ${stamp}` });
+    const laptop = await authService.login(email, PASSWORD);
+    const phone = await authService.login(email, PASSWORD);
+    track(laptop.accessToken);
+    const laptopOld = `refreshToken=${laptop.refreshToken}`;
+    const rotated = await call("POST", "auth/refresh-token", { cookie: laptopOld });
+    assert.equal(rotated.status, 200);
+    await prisma.authSession.updateMany({ where: { userId: decode(laptop.accessToken).id, revokedAt: null }, data: { lastUsedAt: new Date(Date.now() - 60_000) } });
+
+    // Replaying the laptop's old token ends the laptop session only.
+    assert.equal((await call("POST", "auth/refresh-token", { cookie: laptopOld })).status, 401);
+    assert.equal((await call("POST", "auth/refresh-token", { cookie: `refreshToken=${refreshCookie(rotated)!.value}` })).status, 401);
+    assert.equal((await call("POST", "auth/refresh-token", { cookie: `refreshToken=${phone.refreshToken}` })).status, 200);
+  });
+
   it("refuses cookie requests from other websites", async () => {
     const user = await registerAndLogin("origin");
     const cookie = `refreshToken=${user.refreshCookie}`;
